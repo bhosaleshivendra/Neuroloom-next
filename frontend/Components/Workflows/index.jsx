@@ -1,1016 +1,763 @@
-import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
+import { useState, useRef, useEffect, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { getAgentAvatar } from '../Employees/avatarHelper';
+import axios from 'axios';
+import io from 'socket.io-client';
 import {
-  ReactFlow,
-  useNodesState,
-  useEdgesState,
-  addEdge,
-  Controls,
-  Background,
-  Handle,
-  Position,
-  BaseEdge,
-  EdgeLabelRenderer,
-  getBezierPath,
-  MarkerType,
-  BackgroundVariant,
+  ReactFlow, useNodesState, useEdgesState,
+  Controls, Background, Handle, Position,
+  BackgroundVariant, ReactFlowProvider, MarkerType
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 
-/* ─────────────────────────────────────────
-   PALETTE
-───────────────────────────────────────── */
+// ─── Design Tokens ──────────────────────────────────────────────────────────
 const C = {
-  canvas:   '#f8fafc',
-  node:     '#ffffff',
-  bdr:      'rgba(0,0,0,0.08)',
-  text:     '#0f172a',
-  textDim:  '#475569',
-  textFaint:'#94a3b8',
-  dot:      '#e2e8f0',
-  indigo:   '#6366f1',
-  purple:   '#a855f7',
-  green:    '#22c55e',
-  orange:   '#f97316',
-  amber:    '#f59e0b',
+  indigo: '#6366f1', purple: '#a855f7', green: '#22c55e',
+  orange: '#f97316', amber: '#f59e0b', red: '#ef4444',
+  blue: '#3b82f6', gray: '#6b7280', cyan: '#06b6d4'
 };
 
-/* ─────────────────────────────────────────
-   MODEL METADATA PER AGENT MODEL STRING
-───────────────────────────────────────── */
-const MODEL_META = {
-  'GPT-4o':     { color: '#10a37f', label: 'OpenAI GPT-4o',      icon: 'openai'    },
-  'Claude 3.5': { color: '#c9a96e', label: 'Anthropic Claude',    icon: 'anthropic' },
-  'Gemini 1.5': { color: '#4285f4', label: 'Google Gemini',       icon: 'google'    },
-  'Gemini':     { color: '#4285f4', label: 'Google Gemini',       icon: 'google'    },
-  default:      { color: '#6366f1', label: 'AI Chat Model',       icon: 'robot'     },
-};
-const modelMeta = (m) => MODEL_META[m] || MODEL_META.default;
-
-/* ─────────────────────────────────────────
-   INLINE SERVICE LOGO COMPONENTS
-───────────────────────────────────────── */
-const OpenAILogo = ({ size = 20 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-    <path d="M22.28 9.21A6.16 6.16 0 0 0 14.45 1c-2.3 0-4.28 1.27-5.35 3.14A6.2 6.2 0 0 0 1.72 9.79a6.17 6.17 0 0 0 .9 11.46A6.15 6.15 0 0 0 8 23c2.3 0 4.28-1.27 5.35-3.14a6.2 6.2 0 0 0 7.38-5.65 6.16 6.16 0 0 0 1.55-5z" fill="#10a37f"/>
-  </svg>
-);
-const GoogleLogo = ({ size = 20 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24">
-    <path d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57C23.36 18.45 22.56 15.56 22.56 12.25z" fill="#4285F4"/>
-    <path d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" fill="#34A853"/>
-    <path d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" fill="#FBBC05"/>
-    <path d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" fill="#EA4335"/>
-  </svg>
-);
-const AnthropicLogo = ({ size = 20 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24">
-    <rect width="24" height="24" rx="5" fill="#c9a96e"/>
-    <text x="12" y="17" textAnchor="middle" fontSize="14" fontWeight="900" fill="#fff">A</text>
-  </svg>
-);
-const RobotLogo = ({ size = 20, color = '#6366f1' }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth="2">
-    <rect x="3" y="11" width="18" height="10" rx="2"/>
-    <path d="M12 11V7"/><circle cx="12" cy="5" r="2"/>
-    <line x1="8" y1="15" x2="8" y2="17"/><line x1="16" y1="15" x2="16" y2="17"/>
-  </svg>
-);
-
-const SERVICE_ICONS = {
-  openai:    <OpenAILogo />,
-  google:    <GoogleLogo />,
-  anthropic: <AnthropicLogo />,
-  robot:     <RobotLogo color="#fff" />,
+const STATUS_COLORS = {
+  Pending: C.gray, Planning: C.blue, ReviewPending: C.cyan,
+  Running: C.amber, Completed: C.green, Failed: C.red,
+  Cancelled: C.gray, 'Waiting Approval': C.purple, Waiting: C.purple, Disabled: C.gray
 };
 
-/* ─────────────────────────────────────────
-   CUSTOM EDGE
-───────────────────────────────────────── */
-const N8NEdge = ({ id, sourceX, sourceY, targetX, targetY, data, markerEnd, style }) => {
-  const [path, lx, ly] = getBezierPath({ sourceX, sourceY, targetX, targetY });
+const TYPE_COLORS = { Prime: C.indigo, Manager: C.blue, Worker: C.purple };
+const TYPE_ICONS  = { Prime: '👑', Manager: '👔', Worker: '⚙️' };
+
+const PROVIDERS = ['gemini', 'openai', 'claude', 'grok', 'openrouter', 'ollama'];
+const ALL_TOOLS = ['web_search', 'file_reader', 'document_reader', 'knowledge_base', 'database_query', 'calculator', 'email', 'code_executor'];
+
+const API = 'http://localhost:3000';
+
+// ─── Agent Node Component ────────────────────────────────────────────────────
+const AgentNode = ({ data, selected }) => {
+  const statusColor = STATUS_COLORS[data.status] || C.gray;
+  const typeColor   = TYPE_COLORS[data.type]   || C.gray;
+  const isRunning   = data.status === 'Running';
   return (
-    <>
-      <BaseEdge id={id} path={path} markerEnd={markerEnd} style={style} />
-      <EdgeLabelRenderer>
-        {data?.label && (
-          <div style={{
-            position: 'absolute',
-            transform: `translate(-50%,-50%) translate(${lx}px,${ly - 12}px)`,
-            pointerEvents: 'none',
-            background: C.canvas,
-            color: C.textFaint,
-            fontSize: '10px', fontWeight: 600,
-            padding: '1px 6px', borderRadius: '4px',
-            border: `1px solid ${C.bdr}`,
-            fontFamily: 'Inter, sans-serif',
-          }} className="nodrag nopan">{data.label}</div>
-        )}
-      </EdgeLabelRenderer>
-    </>
-  );
-};
-
-/* ─────────────────────────────────────────
-   EDGE BUILDERS
-───────────────────────────────────────── */
-const mkEdge = (color = '#94a3b8', animated = false, label = '') => ({
-  type: 'n8n',
-  data: { label },
-  animated,
-  style: { stroke: color, strokeWidth: 2 },
-  markerEnd: { type: MarkerType.ArrowClosed, color, width: 9, height: 9 },
-});
-const mkDash = (color = '#cbd5e1', label = '') => ({
-  type: 'n8n',
-  data: { label },
-  animated: false,
-  style: { stroke: color, strokeWidth: 1.5, strokeDasharray: '6 4' },
-});
-
-/* ─────────────────────────────────────────
-   SHARED HANDLE
-───────────────────────────────────────── */
-const Dot = ({ type, position, id, style = {} }) => (
-  <Handle type={type} position={position} id={id}
-    style={{ width: '10px', height: '10px', background: '#fff', border: `2px solid ${C.bdr}`, borderRadius: '50%', ...style }}
-  />
-);
-
-/* ─────────────────────────────────────────
-   NODE: TRIGGER
-───────────────────────────────────────── */
-const TriggerNode = ({ data, id, selected }) => {
-  const [hov, setHov] = useState(false);
-  const isRunning   = data.status === 'running';
-  const isCompleted = data.status === 'completed';
-  const color = C.orange;
-
-  return (
-    <motion.div
-      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
-      initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '6px', position: 'relative' }}
-    >
-      {/* Lightning accent */}
-      <div style={{ position: 'absolute', top: 6, left: -18, fontSize: '14px' }}>⚡</div>
-
-      <motion.div
-        animate={isRunning ? { boxShadow: [`0 0 0 3px ${color}25`, `0 0 0 12px ${color}45, 0 0 40px ${color}30`, `0 0 0 3px ${color}25`] } : isCompleted ? { boxShadow: `0 0 0 4px ${C.green}30` } : {}}
-        transition={isRunning ? { duration: 1, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.35 }}
-        style={{
-          width: '56px', height: '56px', borderRadius: '13px', background: C.node,
-          border: `2px solid ${isCompleted ? C.green : isRunning ? color : (selected ? color : (hov ? color + '66' : C.bdr))}`,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          transition: 'border-color 0.3s', position: 'relative',
-        }}
-      >
-        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke={isCompleted ? C.green : color} strokeWidth="2.2" strokeLinecap="round">
-          <rect x="3" y="3" width="18" height="18" rx="2"/><path d="M8 10h8M8 14h5"/>
-        </svg>
-        <Dot type="source" position={Position.Right} id="right" />
-      </motion.div>
-
-      <div style={{ fontSize: '11px', fontWeight: 700, color: isCompleted ? C.green : C.text, textAlign: 'center', maxWidth: '90px', lineHeight: 1.35 }}>
-        {data.label || 'Trigger'}
+    <div style={{
+      background: '#fff', borderRadius: '14px',
+      border: `2px solid ${selected ? typeColor : statusColor + '60'}`,
+      padding: '14px 16px', width: '220px',
+      boxShadow: selected ? `0 0 0 3px ${typeColor}20, 0 8px 24px rgba(0,0,0,0.08)` : '0 4px 12px rgba(0,0,0,0.06)',
+      transition: 'all 0.2s ease', cursor: 'pointer'
+    }}>
+      <Handle type="target" position={Position.Top} style={{ background: '#d1d5db', border: 'none', width: 8, height: 8 }} />
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: '10px' }}>
+        <div style={{ width: 34, height: 34, borderRadius: '9px', flexShrink: 0, background: `${typeColor}18`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '16px' }}>
+          {TYPE_ICONS[data.type] || '🤖'}
+        </div>
+        <div style={{ flex: 1, minWidth: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <div style={{ fontSize: '12px', fontWeight: 700, color: '#0f172a', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {data.label}
+            </div>
+            <div style={{ width: 7, height: 7, borderRadius: '50%', flexShrink: 0, background: statusColor, animation: isRunning ? 'pulse 1.5s infinite' : 'none' }} />
+          </div>
+          <div style={{ fontSize: '10px', color: '#64748b', marginTop: '1px', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{data.role}</div>
+        </div>
       </div>
-      {data.sub && <div style={{ fontSize: '10px', color: C.textFaint, textAlign: 'center' }}>{data.sub}</div>}
-    </motion.div>
-  );
-};
-
-/* ─────────────────────────────────────────
-   NODE: AI CEO (large master node)
-───────────────────────────────────────── */
-const CEONode = ({ data, id, selected }) => {
-  const [hov, setHov] = useState(false);
-  const isRunning   = data.status === 'running';
-  const isCompleted = data.status === 'completed';
-  const color = C.indigo;
-  const agents = data.agents || [];
-
-  return (
-    <motion.div
-      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
-      initial={{ scale: 0.9, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-    >
-      <motion.div
-        animate={isRunning
-          ? { boxShadow: [`0 0 0 4px ${color}20, 0 6px 24px rgba(0,0,0,0.08)`, `0 0 0 14px ${color}40, 0 0 48px ${color}30`, `0 0 0 4px ${color}20, 0 6px 24px rgba(0,0,0,0.08)`] }
-          : isCompleted
-          ? { boxShadow: `0 0 0 5px ${C.green}30, 0 8px 32px rgba(34,197,94,0.15)` }
-          : { boxShadow: '0 6px 28px rgba(0,0,0,0.08)' }}
-        transition={isRunning ? { duration: 1.2, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.4 }}
-        style={{
-          background: isRunning
-            ? 'linear-gradient(135deg, rgba(99,102,241,0.04), rgba(168,85,247,0.04))'
-            : isCompleted
-            ? 'linear-gradient(135deg, rgba(34,197,94,0.05), rgba(34,197,94,0.02))'
-            : C.node,
-          border: `2px solid ${isCompleted ? C.green : isRunning ? color : (selected ? color : (hov ? color + '55' : C.bdr))}`,
-          borderRadius: '18px', width: '300px',
-          transition: 'border-color 0.3s, background 0.4s',
-          overflow: 'visible', position: 'relative',
-        }}
-      >
-        <Dot type="target" position={Position.Left} id="left" />
-        <Dot type="source" position={Position.Bottom} id="bottom" />
-
-        {/* Header */}
-        <div style={{ padding: '16px 18px 14px', borderBottom: `1px solid ${C.bdr}`, display: 'flex', gap: '13px', alignItems: 'center' }}>
-          <motion.div
-            animate={isRunning ? { rotate: [0, 8, -8, 0] } : {}}
-            transition={{ duration: 0.6, repeat: Infinity }}
-            style={{ width: '46px', height: '46px', borderRadius: '12px', background: `linear-gradient(135deg, ${color}, ${C.purple})`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}
-          >
-            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="2" strokeLinecap="round">
-              <circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/>
-              <path d="M17 4l2 2-2 2"/><path d="M7 4L5 6l2 2"/>
-            </svg>
-          </motion.div>
-          <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: '14px', fontWeight: 800, color: isCompleted ? C.green : C.text, transition: 'color 0.3s' }}>
-              AI CEO Agent
-            </div>
-            <div style={{ fontSize: '11px', color: isRunning ? color : (isCompleted ? C.green : C.indigo), fontWeight: 600, marginTop: '1px', transition: 'color 0.3s' }}>
-              {isRunning ? '🔄 Orchestrating...' : isCompleted ? '✓ Delegation complete' : 'Master Orchestrator'}
-            </div>
-          </div>
-        </div>
-
-        {/* Sub-agent list */}
-        <div style={{ padding: '12px 16px 14px' }}>
-          <div style={{ fontSize: '10px', fontWeight: 700, color: C.textFaint, textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '8px' }}>
-            Sub-Agents Managed ({agents.length})
-          </div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
-            {agents.map((ag) => (
-              <div key={ag.id} style={{ display: 'flex', alignItems: 'center', gap: '5px', padding: '4px 8px', background: `${ag.color || color}12`, border: `1px solid ${ag.color || color}25`, borderRadius: '99px' }}>
-                <div style={{ width: '18px', height: '18px', borderRadius: '5px', overflow: 'hidden', flexShrink: 0, border: `1.5px solid ${ag.color || color}` }}>
-                  <img src={getAgentAvatar(ag.name)} alt={ag.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                </div>
-                <span style={{ fontSize: '10px', fontWeight: 700, color: ag.color || color }}>{ag.name}</span>
-              </div>
-            ))}
-            {agents.length === 0 && (
-              <div style={{ fontSize: '11px', color: C.textFaint, fontStyle: 'italic' }}>Add agents in the Agents tab</div>
-            )}
-          </div>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-};
-
-/* ─────────────────────────────────────────
-   NODE: AGENT CARD (individual sub-agent)
-───────────────────────────────────────── */
-const AgentCardNode = ({ data, id, selected }) => {
-  const [hov, setHov] = useState(false);
-  const isRunning   = data.status === 'running';
-  const isCompleted = data.status === 'completed';
-  const color = data.color || C.indigo;
-
-  return (
-    <motion.div
-      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
-      initial={{ scale: 0.85, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-    >
-      <motion.div
-        animate={isRunning
-          ? { boxShadow: [`0 0 0 3px ${color}20`, `0 0 0 12px ${color}45, 0 0 36px ${color}25`, `0 0 0 3px ${color}20`] }
-          : isCompleted
-          ? { boxShadow: `0 0 0 4px ${C.green}30` }
-          : { boxShadow: '0 4px 16px rgba(0,0,0,0.07)' }}
-        transition={isRunning ? { duration: 1, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.35 }}
-        style={{
-          background: isCompleted ? 'linear-gradient(135deg, rgba(34,197,94,0.04), #fff)' : C.node,
-          border: `2px solid ${isCompleted ? C.green : isRunning ? color : (selected ? color : (hov ? color + '66' : C.bdr))}`,
-          borderRadius: '14px', width: '178px',
-          transition: 'border-color 0.3s, background 0.4s',
-          overflow: 'visible', position: 'relative',
-        }}
-      >
-        <Dot type="target" position={Position.Top}    id="top"    />
-        <Dot type="source" position={Position.Bottom} id="bottom" />
-
-        <div style={{ padding: '12px 13px' }}>
-          <div style={{ display: 'flex', gap: '9px', alignItems: 'center', marginBottom: '8px' }}>
-            <div style={{ width: '36px', height: '36px', borderRadius: '10px', overflow: 'hidden', flexShrink: 0, border: `2.5px solid ${isCompleted ? C.green : color}`, transition: 'border-color 0.3s' }}>
-              <img src={getAgentAvatar(data.agentName || data.label)} alt={data.label} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-            </div>
-            <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: '12px', fontWeight: 800, color: isCompleted ? C.green : C.text, transition: 'color 0.3s' }}>{data.label}</div>
-              <div style={{ fontSize: '10px', color, fontWeight: 600, marginTop: '1px' }}>{data.role}</div>
-            </div>
-          </div>
-
-          {/* Status row */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-              <div style={{ width: '6px', height: '6px', borderRadius: '50%', background: data.agentStatus === 'online' ? C.green : C.amber }} />
-              <span style={{ fontSize: '10px', color: C.textFaint, fontWeight: 600 }}>{data.model}</span>
-            </div>
-            <AnimatePresence mode="wait">
-              {isRunning && (
-                <motion.div key="spin" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                  <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: 'linear' }}
-                    style={{ width: '11px', height: '11px', borderRadius: '50%', border: `2px solid ${color}30`, borderTopColor: color }} />
-                </motion.div>
-              )}
-              {isCompleted && (
-                <motion.div key="check" initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 400 }}>
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke={C.green} strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-};
-
-/* ─────────────────────────────────────────
-   NODE: MODEL CIRCLE
-───────────────────────────────────────── */
-const ModelNode = ({ data, id, selected }) => {
-  const [hov, setHov] = useState(false);
-  const isRunning   = data.status === 'running';
-  const isCompleted = data.status === 'completed';
-  const color = data.color || C.indigo;
-
-  return (
-    <motion.div
-      onMouseEnter={() => setHov(true)} onMouseLeave={() => setHov(false)}
-      initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-      style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px' }}
-    >
-      <motion.div
-        animate={isRunning
-          ? { boxShadow: [`0 0 0 3px ${color}20`, `0 0 0 10px ${color}45, 0 0 28px ${color}35`, `0 0 0 3px ${color}20`] }
-          : isCompleted
-          ? { boxShadow: `0 0 0 4px ${C.green}30` }
-          : { boxShadow: '0 4px 14px rgba(0,0,0,0.08)' }}
-        transition={isRunning ? { duration: 0.9, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.35 }}
-        style={{
-          width: '56px', height: '56px', borderRadius: '50%', background: C.node,
-          border: `2.5px solid ${isCompleted ? C.green : isRunning ? color : (selected ? color : (hov ? color + '88' : C.bdr))}`,
-          display: 'flex', alignItems: 'center', justifyContent: 'center',
-          transition: 'border-color 0.3s', position: 'relative', overflow: 'hidden',
-        }}
-      >
-        <div style={{ position: 'absolute', inset: 0, background: isRunning ? `${color}08` : isCompleted ? `${C.green}08` : color + '05', borderRadius: '50%', transition: 'background 0.3s' }} />
-        <Dot type="target" position={Position.Top}    id="top"    />
-        <Dot type="source" position={Position.Bottom} id="bottom" />
-        {SERVICE_ICONS[data.icon] ?? SERVICE_ICONS.robot}
-      </motion.div>
-
-      <div style={{ fontSize: '10px', fontWeight: 700, color: isCompleted ? C.green : C.text, textAlign: 'center', maxWidth: '85px', lineHeight: 1.3, transition: 'color 0.3s' }}>{data.label}</div>
-      {data.sub && <div style={{ fontSize: '9px', color: C.textFaint, textAlign: 'center' }}>{data.sub}</div>}
-    </motion.div>
-  );
-};
-
-/* ─────────────────────────────────────────
-   NODE: PDF RESULT (final output)
-───────────────────────────────────────── */
-const ResultNode = ({ data }) => {
-  const isRunning   = data.status === 'running';
-  const isCompleted = data.status === 'completed';
-
-  return (
-    <motion.div
-      initial={{ scale: 0.85, opacity: 0 }} animate={{ scale: 1, opacity: 1 }}
-    >
-      <motion.div
-        animate={isRunning
-          ? { boxShadow: [`0 0 0 4px ${C.green}20`, `0 0 0 16px ${C.green}45, 0 0 50px ${C.green}30`, `0 0 0 4px ${C.green}20`] }
-          : isCompleted
-          ? { boxShadow: `0 0 0 6px ${C.green}30, 0 12px 40px rgba(34,197,94,0.25)`, scale: [1, 1.03, 1] }
-          : { boxShadow: '0 6px 24px rgba(0,0,0,0.08)' }}
-        transition={isRunning ? { duration: 1, repeat: Infinity, ease: 'easeInOut' } : { duration: 0.5 }}
-        style={{
-          background: isCompleted
-            ? 'linear-gradient(135deg, #f0fdf4, #dcfce7, #f0fdf4)'
-            : isRunning ? 'linear-gradient(135deg, #f0fdf4 0%, #fff 100%)'
-            : C.node,
-          border: `2.5px solid ${isCompleted ? C.green : isRunning ? C.green : C.bdr}`,
-          borderRadius: '18px', width: '220px',
-          transition: 'border-color 0.3s, background 0.5s',
-          overflow: 'hidden', position: 'relative',
-        }}
-      >
-        <Handle type="target" position={Position.Top} id="top"
-          style={{ width: '10px', height: '10px', background: '#fff', border: `2px solid ${C.bdr}`, borderRadius: '50%' }}
-        />
-
-        <div style={{ padding: '22px 18px', textAlign: 'center' }}>
-          {/* Animated icon */}
-          <motion.div
-            animate={isRunning ? { rotate: [0, -6, 6, 0], scale: [1, 1.1, 1] } : isCompleted ? { scale: [1, 1.18, 1], y: [0, -4, 0] } : {}}
-            transition={{ duration: isRunning ? 0.7 : 0.5, repeat: isRunning ? Infinity : (isCompleted ? 2 : 0) }}
-            style={{ fontSize: '44px', display: 'block', lineHeight: 1, marginBottom: '10px' }}
-          >
-            {isCompleted ? '📋' : isRunning ? '⚙️' : '📄'}
-          </motion.div>
-
-          <AnimatePresence mode="wait">
-            {isCompleted ? (
-              <motion.div key="done" initial={{ opacity: 0, y: 10, scale: 0.9 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0 }} transition={{ type: 'spring', stiffness: 300, damping: 20 }}>
-                <div style={{ fontSize: '15px', fontWeight: 800, color: '#16a34a', marginBottom: '5px' }}>✓ Report Generated!</div>
-                <div style={{ fontSize: '12px', color: '#22c55e', fontWeight: 700, marginBottom: '4px' }}>AI_Workflow_Report.pdf</div>
-                <div style={{ fontSize: '10px', color: '#4ade80', fontWeight: 600 }}>Compiled by {(data.agentCount || 0)} agents · Ready to download</div>
-                {/* Sparkles */}
-                <motion.div
-                  initial={{ opacity: 0 }} animate={{ opacity: [0, 1, 0] }} transition={{ delay: 0.3, duration: 1.5, repeat: 2 }}
-                  style={{ marginTop: '8px', fontSize: '16px' }}
-                >
-                  ✨🎉✨
-                </motion.div>
-              </motion.div>
-            ) : isRunning ? (
-              <motion.div key="running" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: '#16a34a', marginBottom: '8px' }}>Compiling report...</div>
-                <div style={{ height: '5px', background: '#dcfce7', borderRadius: '99px', overflow: 'hidden' }}>
-                  <motion.div animate={{ width: ['0%', '92%'] }} transition={{ duration: 1.8, ease: 'easeOut' }}
-                    style={{ height: '100%', background: `linear-gradient(90deg, ${C.green}, #4ade80)`, borderRadius: '99px' }} />
-                </div>
-                <div style={{ fontSize: '10px', color: '#86efac', fontWeight: 600, marginTop: '5px' }}>Aggregating agent outputs...</div>
-              </motion.div>
-            ) : (
-              <motion.div key="idle" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
-                <div style={{ fontSize: '13px', fontWeight: 700, color: C.text, marginBottom: '4px' }}>PDF Report Output</div>
-                <div style={{ fontSize: '11px', color: C.textFaint }}>Compiled from all sub-agents</div>
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-      </motion.div>
-    </motion.div>
-  );
-};
-
-/* ─────────────────────────────────────────
-   NODE TYPE MAP
-───────────────────────────────────────── */
-const nodeTypes = {
-  wf_trigger: TriggerNode,
-  wf_ceo:     CEONode,
-  wf_agent:   AgentCardNode,
-  wf_model:   ModelNode,
-  wf_result:  ResultNode,
-};
-const edgeTypes = { n8n: N8NEdge };
-
-/* ─────────────────────────────────────────
-   GRAPH BUILDER
-───────────────────────────────────────── */
-const buildGraph = (agents) => {
-  const N = Math.max(agents.length, 1);
-
-  // CEO center
-  const CEO_CX   = 460;     // CEO card is 300px wide → left edge = 310
-  const CEO_X    = CEO_CX - 150;
-  const CEO_Y    = 90;
-
-  // Trigger left of CEO
-  const TRIG_X   = CEO_X - 160;
-  const TRIG_Y   = CEO_Y + 60;
-
-  // Agents row
-  const SPACING  = 210;
-  const AG_W     = 178;     // agent card width
-  const AG_Y     = 330;
-  const totalW   = (N - 1) * SPACING;
-  const agStartX = CEO_CX - totalW / 2 - AG_W / 2;
-
-  // Models row
-  const MO_Y = AG_Y + 200;
-
-  // PDF result
-  const PDF_X = CEO_CX - 110;
-  const PDF_Y = MO_Y + 200;
-
-  const nodes = [
-    /* Trigger */
-    {
-      id: 'trigger',
-      type: 'wf_trigger',
-      position: { x: TRIG_X, y: TRIG_Y },
-      data: { label: "Form Submitted", sub: 'Workflow Start' },
-    },
-    /* AI CEO */
-    {
-      id: 'ceo',
-      type: 'wf_ceo',
-      position: { x: CEO_X, y: CEO_Y },
-      data: { label: 'AI CEO Agent', agents },
-    },
-    /* Agent cards */
-    ...agents.map((ag, i) => ({
-      id: `agent-${ag.id}`,
-      type: 'wf_agent',
-      position: { x: agStartX + i * SPACING, y: AG_Y },
-      data: {
-        label: ag.name, agentName: ag.name,
-        role: ag.role, model: ag.model,
-        color: ag.color, agentStatus: ag.status,
-        tasksCompleted: ag.tasksCompleted,
-      },
-    })),
-    /* Model circles */
-    ...agents.map((ag, i) => {
-      const meta = modelMeta(ag.model);
-      return {
-        id: `model-${ag.id}`,
-        type: 'wf_model',
-        position: { x: agStartX + i * SPACING + AG_W / 2 - 28, y: MO_Y },
-        data: { label: meta.label, sub: 'AI Engine', icon: meta.icon, color: meta.color },
-      };
-    }),
-    /* PDF result */
-    {
-      id: 'pdf',
-      type: 'wf_result',
-      position: { x: PDF_X, y: PDF_Y },
-      data: { label: 'PDF Report', agentCount: agents.length },
-    },
-  ];
-
-  const edges = [
-    /* Trigger → CEO */
-    { id: 'e-tr-ceo', source: 'trigger', sourceHandle: 'right', target: 'ceo', targetHandle: 'left', ...mkEdge('#94a3b8') },
-    /* CEO → each agent */
-    ...agents.map((ag) => ({
-      id: `e-ceo-${ag.id}`,
-      source: 'ceo', sourceHandle: 'bottom',
-      target: `agent-${ag.id}`, targetHandle: 'top',
-      ...mkEdge(ag.color || C.indigo),
-    })),
-    /* Agent → model */
-    ...agents.map((ag) => ({
-      id: `e-ag-mo-${ag.id}`,
-      source: `agent-${ag.id}`, sourceHandle: 'bottom',
-      target: `model-${ag.id}`, targetHandle: 'top',
-      ...mkDash(ag.color || C.indigo, 'AI Model'),
-    })),
-    /* Model → PDF */
-    ...agents.map((ag) => ({
-      id: `e-mo-pdf-${ag.id}`,
-      source: `model-${ag.id}`, sourceHandle: 'bottom',
-      target: 'pdf', targetHandle: 'top',
-      ...mkDash(modelMeta(ag.model).color, 'Output'),
-    })),
-  ];
-
-  return { nodes, edges };
-};
-
-/* ─────────────────────────────────────────
-   EXECUTION BATCHES
-───────────────────────────────────────── */
-const makeBatches = (agents) => [
-  ['trigger'],
-  ['ceo'],
-  agents.map((ag) => `agent-${ag.id}`),
-  agents.map((ag) => `model-${ag.id}`),
-  ['pdf'],
-];
-
-/* ─────────────────────────────────────────
-   PENDING WORKFLOWS
-───────────────────────────────────────── */
-const PENDING = [
-  { name: 'Daily Invoice Processing',  time: 'In 10 mins', type: 'Finance' },
-  { name: 'Weekly Metric Aggregation', time: 'In 2 hrs',   type: 'Data'    },
-  { name: 'Employee Onboarding Sync',  time: 'In 5 hrs',   type: 'HR'      },
-];
-const STUDIO_CHAT = [
-  { type: 'log',     text: "Loading agents from Agents tab..." },
-  { type: 'log',     text: "Building hierarchy: AI CEO → Sub-Agents" },
-  { type: 'thought', text: "Each agent is paired with its native AI engine. All outputs converge into a single PDF report." },
-  { type: 'log',     text: "Workflow ready. Press Run Workflow to execute." },
-];
-
-/* ─────────────────────────────────────────
-   MAIN COMPONENT
-───────────────────────────────────────── */
-const Workflows = ({ agents = [], setAgents }) => {
-  const navigate = useNavigate();
-  const location = useLocation();
-
-  const [leftTab,         setLeftTab]         = useState('chat');
-  const [isLeftOpen,      setIsLeftOpen]      = useState(false);
-  const [isRightOpen,     setIsRightOpen]     = useState(true);
-  const [processType,     setProcessType]     = useState('Hierarchy');
-  const [showDrop,        setShowDrop]        = useState(false);
-  const [executionStep,   setExecutionStep]   = useState(-1);
-  const [execDone,        setExecDone]        = useState(false);
-
-  const [nodes, setNodes, onNodesChange] = useNodesState([]);
-  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
-
-  /* Build / rebuild graph whenever agents change (not during run) */
-  useEffect(() => {
-    if (executionStep !== -1) return;
-    const { nodes: n, edges: e } = buildGraph(agents);
-    setNodes(n);
-    setEdges(e);
-    setExecDone(false);
-  }, [agents]);
-
-  /* Auto-run from dashboard */
-  useEffect(() => {
-    if (location.state?.autoRun) setTimeout(() => handleRun(), 600);
-  }, [location.state]);
-
-  /* ── EXECUTION ANIMATION ── */
-  const batches = useMemo(() => makeBatches(agents), [agents]);
-
-  useEffect(() => {
-    if (executionStep === -1) return;
-
-    const prevCompleted = batches.slice(0, executionStep).flat();
-    const currRunning   = batches[executionStep];
-
-    if (!currRunning) {
-      // All done
-      setExecDone(true);
-      setTimeout(() => setExecutionStep(-1), 3500);
-      return;
-    }
-
-    /* Update node statuses */
-    setNodes((ns) => ns.map((n) => {
-      if (prevCompleted.includes(n.id)) return { ...n, data: { ...n.data, status: 'completed' } };
-      if (currRunning.includes(n.id))   return { ...n, data: { ...n.data, status: 'running'   } };
-      return n;
-    }));
-
-    /* Update edge colors: completed source → green + animated */
-    setEdges((es) => es.map((e) => {
-      if (prevCompleted.includes(e.source)) {
-        return { ...e, animated: true, style: { ...e.style, stroke: C.green }, markerEnd: { ...e.markerEnd, color: C.green } };
-      }
-      if (currRunning.includes(e.source)) {
-        return { ...e, animated: true };
-      }
-      return e;
-    }));
-
-    const delay = executionStep === batches.length - 1 ? 2200 : 1700;
-    const t = setTimeout(() => setExecutionStep((p) => p + 1), delay);
-    return () => clearTimeout(t);
-  }, [executionStep, batches, setNodes, setEdges]);
-
-  const handleRun = () => {
-    setExecDone(false);
-    // Reset all statuses first
-    const { nodes: n, edges: e } = buildGraph(agents);
-    setNodes(n);
-    setEdges(e);
-    setTimeout(() => setExecutionStep(0), 80);
-    setIsRightOpen(true);
-  };
-
-  const onConnect = useCallback((params) => {
-    setEdges((es) => addEdge({ ...params, ...mkEdge('#94a3b8'), id: `e-${Date.now()}` }, es));
-  }, [setEdges]);
-
-  const handleDownload = () => {
-    const blob = new Blob([JSON.stringify({ nodes, edges }, null, 2)], { type: 'application/json' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url; a.download = 'neuroloom_workflow.json'; a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  /* Helpers */
-  const completedCount = batches.slice(0, executionStep).flat().length;
-  const totalNodes     = batches.flat().length;
-  const progress       = totalNodes > 0 ? Math.round((completedCount / totalNodes) * 100) : 0;
-
-  /* ─── RENDER ─── */
-  return (
-    <div style={{ display: 'flex', height: 'calc(100vh - 62px)', width: '100%', overflow: 'hidden', fontFamily: 'Inter, sans-serif', background: C.canvas }}>
-
-      {/* ══ LEFT SIDEBAR ══ */}
-      <AnimatePresence>
-        {isLeftOpen && (
-          <motion.div initial={{ width: 0, opacity: 0 }} animate={{ width: 340, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.25, ease: 'easeInOut' }}
-            style={{ background: '#fff', borderRight: `1px solid ${C.bdr}`, display: 'flex', flexDirection: 'column', zIndex: 10, overflow: 'hidden', flexShrink: 0, boxShadow: '4px 0 16px rgba(0,0,0,0.04)' }}>
-            <div style={{ width: 340, height: '100%', display: 'flex', flexDirection: 'column' }}>
-              <div style={{ display: 'flex', borderBottom: `1px solid ${C.bdr}` }}>
-                {['chat', 'pending'].map((t) => (
-                  <button key={t} onClick={() => setLeftTab(t)} style={{ flex: 1, padding: '13px', fontSize: '12px', fontWeight: 600, border: 'none', background: 'none', color: leftTab === t ? C.indigo : C.textFaint, borderBottom: leftTab === t ? `2px solid ${C.indigo}` : '2px solid transparent', cursor: 'pointer' }}>
-                    {t === 'chat' ? 'Studio Chat' : 'Pending'}
-                  </button>
-                ))}
-              </div>
-              <div style={{ flex: 1, overflowY: 'auto', padding: '16px' }}>
-                {leftTab === 'chat' && STUDIO_CHAT.map((m, i) => (
-                  <div key={i} style={{ marginBottom: '12px' }}>
-                    {m.type === 'log'
-                      ? <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
-                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke={C.green} strokeWidth="3" style={{ flexShrink: 0, marginTop: '2px' }}><polyline points="20 6 9 17 4 12"/></svg>
-                          <span style={{ fontSize: '12px', color: C.textDim }}>{m.text}</span>
-                        </div>
-                      : <div style={{ background: 'rgba(99,102,241,0.05)', border: `1px solid rgba(99,102,241,0.15)`, padding: '10px 14px', borderRadius: '10px' }}>
-                          <div style={{ fontSize: '10px', fontWeight: 700, color: C.indigo, marginBottom: '4px' }}>AI Thought</div>
-                          <div style={{ fontSize: '12px', color: C.textDim, lineHeight: 1.5 }}>{m.text}</div>
-                        </div>
-                    }
-                  </div>
-                ))}
-                {leftTab === 'pending' && PENDING.map((wf, i) => (
-                  <div key={i} style={{ padding: '12px 14px', marginBottom: '10px', background: '#f8fafc', border: `1px solid ${C.bdr}`, borderRadius: '10px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '3px' }}>
-                      <span style={{ fontSize: '13px', fontWeight: 600, color: C.text }}>{wf.name}</span>
-                      <span style={{ fontSize: '10px', padding: '2px 7px', borderRadius: '99px', background: 'rgba(99,102,241,0.08)', color: C.indigo, fontWeight: 700 }}>{wf.type}</span>
-                    </div>
-                    <span style={{ fontSize: '11px', color: C.indigo }}>{wf.time}</span>
-                  </div>
-                ))}
-              </div>
-              <div style={{ padding: '14px 16px', borderTop: `1px solid ${C.bdr}` }}>
-                <div style={{ background: '#f8fafc', border: `1px solid ${C.bdr}`, borderRadius: '10px', padding: '9px 12px', display: 'flex', gap: '8px', alignItems: 'center' }}>
-                  <textarea placeholder="Ask, build, or direct the AI..." rows={1}
-                    style={{ flex: 1, border: 'none', fontSize: '13px', outline: 'none', resize: 'none', background: 'transparent', color: C.text, fontFamily: 'Inter, sans-serif' }} />
-                  <button style={{ background: C.indigo, color: '#fff', border: 'none', padding: '5px 12px', borderRadius: '8px', fontSize: '12px', fontWeight: 700, cursor: 'pointer' }}>↑</button>
-                </div>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
-
-      {/* ══ CENTER CANVAS ══ */}
-      <div style={{ flex: 1, position: 'relative', overflow: 'hidden' }}>
-
-        {/* Toggles */}
-        <button onClick={() => setIsLeftOpen(!isLeftOpen)}
-          style={{ position: 'absolute', top: '50%', left: 0, zIndex: 20, transform: 'translateY(-50%)', background: '#fff', border: `1px solid ${C.bdr}`, borderLeft: 'none', padding: '14px 4px', borderRadius: '0 8px 8px 0', cursor: 'pointer', boxShadow: '3px 0 8px rgba(0,0,0,0.05)' }}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={C.textFaint} strokeWidth="2" style={{ transform: isLeftOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
-        <button onClick={() => setIsRightOpen(!isRightOpen)}
-          style={{ position: 'absolute', top: '50%', right: 0, zIndex: 20, transform: 'translateY(-50%)', background: '#fff', border: `1px solid ${C.bdr}`, borderRight: 'none', padding: '14px 4px', borderRadius: '8px 0 0 8px', cursor: 'pointer', boxShadow: '-3px 0 8px rgba(0,0,0,0.05)' }}>
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke={C.textFaint} strokeWidth="2" style={{ transform: isRightOpen ? 'none' : 'rotate(180deg)', transition: 'transform 0.2s' }}><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
-
-        {/* ── TOP TOOLBAR ── */}
-        <div style={{ position: 'absolute', top: '12px', left: '28px', right: '28px', display: 'flex', justifyContent: 'space-between', zIndex: 10, pointerEvents: 'none' }}>
-          <div style={{ display: 'flex', gap: '8px', pointerEvents: 'auto' }}>
-            <div style={{ background: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${C.bdr}`, borderRadius: '10px', overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
-              <button style={{ padding: '7px 18px', fontSize: '12px', fontWeight: 700, color: C.indigo, border: 'none', background: 'transparent', cursor: 'pointer' }}>Canvas</button>
-            </div>
-            {/* Orchestration */}
-            <div style={{ position: 'relative' }}>
-              <button onClick={() => setShowDrop(!showDrop)}
-                style={{ background: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${C.bdr}`, borderRadius: '10px', padding: '7px 14px', fontSize: '12px', fontWeight: 600, color: C.text, display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
-                Orchestration: {processType}
-                <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke={C.textFaint} strokeWidth="2.5" style={{ transform: showDrop ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}><polyline points="6 9 12 15 18 9"/></svg>
-              </button>
-              <AnimatePresence>
-                {showDrop && (
-                  <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}
-                    style={{ position: 'absolute', top: 'calc(100% + 6px)', left: 0, background: '#fff', border: `1px solid ${C.bdr}`, borderRadius: '10px', boxShadow: '0 12px 32px rgba(0,0,0,0.1)', overflow: 'hidden', width: '200px', zIndex: 100 }}>
-                    {['Hierarchy', 'Chaining', 'Parallel', 'Routing', 'Looping'].map((opt, i) => (
-                      <button key={opt} onClick={() => { setProcessType(opt); setShowDrop(false); }}
-                        style={{ width: '100%', padding: '10px 14px', textAlign: 'left', border: 'none', borderTop: i > 0 ? `1px solid ${C.bdr}` : 'none', background: processType === opt ? 'rgba(99,102,241,0.06)' : 'transparent', cursor: 'pointer', fontSize: '12px', fontWeight: 600, color: processType === opt ? C.indigo : C.text }}>
-                        {opt}
-                      </button>
-                    ))}
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          </div>
-
-          <div style={{ display: 'flex', gap: '8px', pointerEvents: 'auto', alignItems: 'center' }}>
-            {/* Progress bar during execution */}
-            <AnimatePresence>
-              {executionStep !== -1 && (
-                <motion.div initial={{ opacity: 0, width: 0 }} animate={{ opacity: 1, width: 160 }} exit={{ opacity: 0, width: 0 }}
-                  style={{ background: 'rgba(255,255,255,0.92)', border: `1px solid ${C.bdr}`, borderRadius: '10px', padding: '6px 14px', overflow: 'hidden', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
-                  <div style={{ fontSize: '10px', fontWeight: 700, color: C.indigo, marginBottom: '4px' }}>
-                    Running {progress}%
-                  </div>
-                  <div style={{ height: '4px', background: '#e2e8f0', borderRadius: '99px', overflow: 'hidden' }}>
-                    <motion.div animate={{ width: `${progress}%` }} transition={{ duration: 0.4 }}
-                      style={{ height: '100%', background: `linear-gradient(90deg, ${C.indigo}, ${C.green})`, borderRadius: '99px' }} />
-                  </div>
-                </motion.div>
-              )}
-            </AnimatePresence>
-
-            {[
-              { label: 'API Keys',  onClick: () => navigate('/settings') },
-              { label: 'Download',  onClick: handleDownload },
-            ].map((btn) => (
-              <button key={btn.label} onClick={btn.onClick}
-                style={{ background: 'rgba(255,255,255,0.92)', backdropFilter: 'blur(12px)', border: `1px solid ${C.bdr}`, borderRadius: '10px', padding: '7px 14px', fontSize: '12px', fontWeight: 600, color: C.textDim, display: 'flex', gap: '6px', alignItems: 'center', cursor: 'pointer', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}>
-                {btn.label}
-              </button>
-            ))}
-
-            <button onClick={handleRun} disabled={executionStep !== -1}
-              style={{ background: executionStep !== -1 ? 'linear-gradient(135deg, #22c55e, #16a34a)' : `linear-gradient(135deg, ${C.indigo}, ${C.purple})`, border: 'none', borderRadius: '10px', padding: '7px 20px', fontSize: '12px', fontWeight: 700, color: '#fff', display: 'flex', gap: '6px', alignItems: 'center', cursor: executionStep !== -1 ? 'not-allowed' : 'pointer', boxShadow: `0 4px 14px ${executionStep !== -1 ? 'rgba(34,197,94,0.4)' : 'rgba(99,102,241,0.35)'}`, transition: 'all 0.3s' }}>
-              {executionStep !== -1 ? (
-                <>
-                  <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.8, ease: 'linear' }}
-                    style={{ width: '12px', height: '12px', borderRadius: '50%', border: '2.5px solid rgba(255,255,255,0.3)', borderTopColor: '#fff' }} />
-                  Executing...
-                </>
-              ) : (
-                <>
-                  <svg width="11" height="11" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                  Run Workflow
-                </>
-              )}
-            </button>
-          </div>
-        </div>
-
-        {/* ── REACT FLOW ── */}
-        <ReactFlow
-          nodes={nodes} edges={edges}
-          onNodesChange={onNodesChange} onEdgesChange={onEdgesChange} onConnect={onConnect}
-          nodeTypes={nodeTypes} edgeTypes={edgeTypes}
-          fitView fitViewOptions={{ padding: 0.2 }}
-          minZoom={0.15} maxZoom={2}
-          attributionPosition="bottom-right"
-          style={{ background: C.canvas }}
-        >
-          <Background color={C.dot} gap={26} size={1.5} variant={BackgroundVariant.Dots} />
-          <Controls style={{ left: 20, bottom: 20 }} showInteractive={false} />
-        </ReactFlow>
-
-        {/* Success confetti overlay */}
-        <AnimatePresence>
-          {execDone && (
-            <motion.div
-              initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
-              style={{ position: 'absolute', top: 0, left: 0, right: 0, pointerEvents: 'none', display: 'flex', justifyContent: 'center', paddingTop: '70px', zIndex: 20 }}
-            >
-              <motion.div
-                initial={{ opacity: 0, y: -20, scale: 0.9 }}
-                animate={{ opacity: 1, y: 0, scale: 1 }}
-                transition={{ type: 'spring', stiffness: 300, damping: 20 }}
-                style={{ background: 'linear-gradient(135deg, #f0fdf4, #dcfce7)', border: `2px solid ${C.green}`, borderRadius: '16px', padding: '14px 24px', display: 'flex', alignItems: 'center', gap: '12px', boxShadow: '0 8px 32px rgba(34,197,94,0.25)' }}
-              >
-                <motion.div animate={{ rotate: [0, 10, -10, 0] }} transition={{ duration: 0.5, delay: 0.2 }} style={{ fontSize: '24px' }}>🎉</motion.div>
-                <div>
-                  <div style={{ fontSize: '14px', fontWeight: 800, color: '#16a34a' }}>Workflow Complete!</div>
-                  <div style={{ fontSize: '12px', color: '#22c55e' }}>PDF report generated by {agents.length} AI agents</div>
-                </div>
-                <motion.div animate={{ rotate: [0, -10, 10, 0] }} transition={{ duration: 0.5, delay: 0.4 }} style={{ fontSize: '24px' }}>✨</motion.div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+      <div style={{ display: 'flex', gap: '4px', marginTop: '10px', flexWrap: 'wrap' }}>
+        <span style={{ fontSize: '9px', padding: '2px 6px', background: `${typeColor}15`, color: typeColor, borderRadius: '6px', fontWeight: 600 }}>{data.type}</span>
+        {data.model && data.model !== 'default' && <span style={{ fontSize: '9px', padding: '2px 6px', background: '#f1f5f9', color: '#64748b', borderRadius: '6px' }}>{data.model.split('-').slice(0, 2).join('-')}</span>}
+        {data.toolCount > 0 && <span style={{ fontSize: '9px', padding: '2px 6px', background: '#f1f5f9', color: '#64748b', borderRadius: '6px' }}>🔧 {data.toolCount}</span>}
       </div>
-
-      {/* ══ RIGHT SIDEBAR: Agent Roster ══ */}
-      <AnimatePresence>
-        {isRightOpen && (
-          <motion.div initial={{ width: 0, opacity: 0 }} animate={{ width: 300, opacity: 1 }} exit={{ width: 0, opacity: 0 }}
-            transition={{ duration: 0.25, ease: 'easeInOut' }}
-            style={{ background: '#fff', borderLeft: `1px solid ${C.bdr}`, display: 'flex', flexDirection: 'column', zIndex: 10, overflow: 'hidden', flexShrink: 0, boxShadow: '-4px 0 16px rgba(0,0,0,0.04)' }}>
-            <div style={{ width: 300, height: '100%', display: 'flex', flexDirection: 'column' }}>
-
-              {/* Header */}
-              <div style={{ padding: '15px 18px', borderBottom: `1px solid ${C.bdr}`, display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <div>
-                  <div style={{ fontSize: '13px', fontWeight: 800, color: C.text }}>Agent Roster</div>
-                  <div style={{ fontSize: '10px', color: C.textFaint, marginTop: '1px' }}>Live from Agents tab</div>
-                </div>
-                <div style={{ display: 'flex', alignItems: 'center', gap: '5px', background: 'rgba(34,197,94,0.08)', border: '1px solid rgba(34,197,94,0.2)', padding: '3px 8px', borderRadius: '99px' }}>
-                  <div style={{ width: '6px', height: '6px', borderRadius: '50%', background: C.green }} />
-                  <span style={{ fontSize: '9px', color: C.green, fontWeight: 700 }}>LIVE</span>
-                </div>
-              </div>
-
-              {/* CEO summary */}
-              <div style={{ margin: '12px 14px 0', padding: '12px 14px', background: 'linear-gradient(135deg, rgba(99,102,241,0.06), rgba(168,85,247,0.05))', border: `1.5px solid rgba(99,102,241,0.18)`, borderRadius: '12px' }}>
-                <div style={{ display: 'flex', gap: '10px', alignItems: 'center', marginBottom: '6px' }}>
-                  <div style={{ width: '34px', height: '34px', borderRadius: '9px', background: `linear-gradient(135deg, ${C.indigo}, ${C.purple})`, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, fontSize: '16px' }}>👑</div>
-                  <div>
-                    <div style={{ fontSize: '12px', fontWeight: 800, color: C.text }}>AI CEO</div>
-                    <div style={{ fontSize: '10px', color: C.indigo, fontWeight: 600 }}>Master Orchestrator</div>
-                  </div>
-                </div>
-                <div style={{ fontSize: '11px', color: C.textDim, lineHeight: 1.5 }}>
-                  Manages {agents.length} agent{agents.length !== 1 ? 's' : ''} · Hierarchy pattern
-                </div>
-                {/* Execution progress */}
-                {executionStep !== -1 && (
-                  <div style={{ marginTop: '8px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
-                      <span style={{ fontSize: '10px', color: C.indigo, fontWeight: 700 }}>Running...</span>
-                      <span style={{ fontSize: '10px', color: C.indigo, fontWeight: 700 }}>{progress}%</span>
-                    </div>
-                    <div style={{ height: '3px', background: 'rgba(99,102,241,0.12)', borderRadius: '99px', overflow: 'hidden' }}>
-                      <motion.div animate={{ width: `${progress}%` }} transition={{ duration: 0.4 }}
-                        style={{ height: '100%', background: `linear-gradient(90deg, ${C.indigo}, ${C.green})`, borderRadius: '99px' }} />
-                    </div>
-                  </div>
-                )}
-                {execDone && (
-                  <motion.div initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }}
-                    style={{ marginTop: '8px', fontSize: '11px', color: C.green, fontWeight: 700, display: 'flex', alignItems: 'center', gap: '5px' }}>
-                    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke={C.green} strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg>
-                    All agents completed!
-                  </motion.div>
-                )}
-              </div>
-
-              {/* Agent list */}
-              <div style={{ flex: 1, overflowY: 'auto', padding: '10px 14px 14px' }}>
-                <div style={{ fontSize: '9px', fontWeight: 700, color: C.textFaint, textTransform: 'uppercase', letterSpacing: '0.8px', marginBottom: '8px' }}>
-                  Sub-Agents
-                </div>
-
-                {agents.length === 0 && (
-                  <div style={{ textAlign: 'center', padding: '20px 12px' }}>
-                    <div style={{ fontSize: '26px', marginBottom: '8px' }}>🤖</div>
-                    <div style={{ fontSize: '12px', fontWeight: 600, color: C.text, marginBottom: '4px' }}>No agents yet</div>
-                    <div style={{ fontSize: '11px', color: C.textFaint, marginBottom: '12px' }}>Add agents in the Agents tab</div>
-                    <button onClick={() => navigate('/agents')}
-                      style={{ background: C.indigo, color: '#fff', border: 'none', padding: '7px 14px', borderRadius: '8px', fontSize: '12px', fontWeight: 600, cursor: 'pointer' }}>
-                      Go to Agents →
-                    </button>
-                  </div>
-                )}
-
-                {agents.map((ag, i) => {
-                  const batchIdx  = 2; // agents are batch index 2
-                  const isActive  = executionStep === batchIdx;
-                  const isDone    = executionStep > batchIdx || execDone;
-                  const meta      = modelMeta(ag.model);
-
-                  return (
-                    <motion.div key={ag.id}
-                      initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }}
-                      style={{ background: isActive ? `${ag.color}08` : '#fff', border: `1.5px solid ${isDone ? C.green : isActive ? ag.color : C.bdr}`, borderRadius: '12px', padding: '11px 13px', marginBottom: '8px', transition: 'all 0.3s', boxShadow: isActive ? `0 0 0 3px ${ag.color}15` : '0 2px 8px rgba(0,0,0,0.04)' }}>
-                      <div style={{ display: 'flex', gap: '9px', alignItems: 'center', marginBottom: '7px' }}>
-                        <div style={{ width: '34px', height: '34px', borderRadius: '9px', overflow: 'hidden', flexShrink: 0, border: `2px solid ${isDone ? C.green : ag.color}`, transition: 'border-color 0.3s' }}>
-                          <img src={getAgentAvatar(ag.name)} alt={ag.name} style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
-                        </div>
-                        <div style={{ flex: 1, minWidth: 0 }}>
-                          <div style={{ fontSize: '12px', fontWeight: 800, color: isDone ? C.green : C.text, transition: 'color 0.3s' }}>{ag.name}</div>
-                          <div style={{ fontSize: '10px', color: ag.color, fontWeight: 600, marginTop: '1px' }}>{ag.role}</div>
-                        </div>
-                        <div style={{ flexShrink: 0 }}>
-                          {isActive && <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 0.9, ease: 'linear' }} style={{ width: '13px', height: '13px', borderRadius: '50%', border: `2px solid ${ag.color}30`, borderTopColor: ag.color }} />}
-                          {isDone && <motion.div initial={{ scale: 0 }} animate={{ scale: 1 }} transition={{ type: 'spring', stiffness: 400 }}><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke={C.green} strokeWidth="3"><polyline points="20 6 9 17 4 12"/></svg></motion.div>}
-                          {!isActive && !isDone && <div style={{ width: '7px', height: '7px', borderRadius: '50%', background: ag.status === 'online' ? C.green : C.amber }} />}
-                        </div>
-                      </div>
-
-                      {/* Stats */}
-                      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '5px', marginBottom: '6px' }}>
-                        {[
-                          { label: 'MODEL', val: ag.model },
-                          { label: 'TASKS', val: ag.tasksCompleted ?? 0 },
-                        ].map((s) => (
-                          <div key={s.label} style={{ background: '#f8fafc', borderRadius: '6px', padding: '5px 8px' }}>
-                            <div style={{ fontSize: '9px', color: C.textFaint, fontWeight: 700 }}>{s.label}</div>
-                            <div style={{ fontSize: '11px', fontWeight: 700, color: C.text, marginTop: '1px' }}>{s.val}</div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {/* AI Engine */}
-                      <div style={{ display: 'flex', alignItems: 'center', gap: '6px', padding: '5px 8px', background: `${meta.color}10`, borderRadius: '7px' }}>
-                        <div style={{ width: '18px', height: '18px', borderRadius: '50%', background: meta.color, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0, overflow: 'hidden' }}>
-                          {SERVICE_ICONS[meta.icon]}
-                        </div>
-                        <span style={{ fontSize: '10px', fontWeight: 600, color: meta.color }}>{meta.label}</span>
-                        {isDone && <span style={{ fontSize: '10px', color: C.green, fontWeight: 700, marginLeft: 'auto' }}>✓ Done</span>}
-                      </div>
-                    </motion.div>
-                  );
-                })}
-              </div>
-
-              {/* Manage link */}
-              <div style={{ padding: '10px 14px', borderTop: `1px solid ${C.bdr}` }}>
-                <button onClick={() => navigate('/agents')}
-                  style={{ width: '100%', background: '#f8fafc', border: `1px solid ${C.bdr}`, borderRadius: '10px', padding: '9px', fontSize: '12px', fontWeight: 600, color: C.indigo, cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '6px' }}>
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
-                  Manage Agents
-                </button>
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <Handle type="source" position={Position.Bottom} style={{ background: '#d1d5db', border: 'none', width: 8, height: 8 }} />
     </div>
   );
 };
+const nodeTypes = { agentNode: AgentNode };
 
-export default Workflows;
+// ─── Helper: build graph from agents ─────────────────────────────────────────
+function buildGraph(agentList) {
+  const n = [], e = [];
+  const prime    = agentList.find(a => a.type === 'Prime');
+  const managers = agentList.filter(a => a.type === 'Manager');
+  const workers  = agentList.filter(a => a.type === 'Worker');
+  const X = 280;
+  const cx = Math.max(managers.length, workers.length, 1) * X / 2;
+
+  const makeN = (a, x, y) => ({
+    id: a._id, type: 'agentNode', position: { x, y },
+    data: { id: a._id, label: a.name, role: a.role, type: a.type, status: a.status || 'Pending', model: a.model, provider: a.provider, toolCount: (a.assignedTools || []).length }
+  });
+
+  if (prime) n.push(makeN(prime, cx - 110, 40));
+  managers.forEach((m, i) => {
+    const x = (i - (managers.length - 1) / 2) * X + cx - 110;
+    n.push(makeN(m, x, 260));
+    if (prime) e.push({ id: `e-p-${m._id}`, source: prime._id, target: m._id, animated: false, style: { stroke: C.indigo, strokeWidth: 2 }, markerEnd: { type: MarkerType.ArrowClosed, color: C.indigo } });
+  });
+  workers.forEach((w, i) => {
+    const x = (i - (workers.length - 1) / 2) * X + cx - 110;
+    n.push(makeN(w, x, 480));
+    if (w.parentAgentId) e.push({ id: `e-${w.parentAgentId}-${w._id}`, source: w.parentAgentId.toString(), target: w._id, animated: false, style: { stroke: C.purple, strokeWidth: 1.5, strokeDasharray: '4 2' }, markerEnd: { type: MarkerType.ArrowClosed, color: C.purple } });
+  });
+  return { nodes: n, edges: e };
+}
+
+// ─── Main Workflow Studio ────────────────────────────────────────────────────
+export default function Workflows() {
+  const navigate = useNavigate();
+  const location = useLocation();
+  const locState = location.state || {};
+
+  const workflowId       = locState.workflowId  || null;
+  const skipReview       = !!locState.skipReview;
+
+  // ── Core workflow state ──────────────────────────────────────────────────
+  const [sessionData,      setSessionData]      = useState(null);
+  const [agents,           setAgents]           = useState([]);
+  const [tasks,            setTasks]            = useState([]);
+  const [logs,             setLogs]             = useState([]);
+  const [wfStatus,         setWfStatus]         = useState('Pending');
+  const [validationResult, setValidationResult] = useState(null);
+  const [loading,          setLoading]          = useState(false);
+  const [loadError,        setLoadError]        = useState(null);
+
+  // ── Graph state ──────────────────────────────────────────────────────────
+  const [nodes, setNodes, onNodesChange] = useNodesState([]);
+  const [edges, setEdges, onEdgesChange] = useEdgesState([]);
+
+  // ── UI state ─────────────────────────────────────────────────────────────
+  const [selectedId,      setSelectedId]      = useState(null);
+  const [editingAgent,    setEditingAgent]     = useState(null);
+  const [consoleExpanded, setConsoleExpanded]  = useState(true);
+  const [waitingTasks,    setWaitingTasks]     = useState([]);
+  const [showReview,      setShowReview]       = useState(false);
+
+  // ── Global sidebar state ─────────────────────────────────────────────────
+  const [projects,          setProjects]         = useState([]);
+  const [selectedProjectId, setSelectedProjectId]= useState(locState.projectId || null);
+  const [templates,         setTemplates]        = useState([]);
+
+  const logsEndRef = useRef(null);
+  const socketRef  = useRef(null);
+
+  // ── Auto-scroll console ───────────────────────────────────────────────────
+  useEffect(() => {
+    if (logsEndRef.current && consoleExpanded) {
+      logsEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [logs, consoleExpanded]);
+
+  // ── Load projects + templates on mount ────────────────────────────────────
+  useEffect(() => {
+    axios.get(`${API}/api/projects`).then(r => {
+      setProjects(r.data || []);
+    }).catch(console.error);
+
+    axios.get(`${API}/api/agents/templates`).then(r => {
+      setTemplates(r.data || []);
+    }).catch(console.error);
+  }, []);
+
+  // ── Core workspace loader — runs whenever workflowId changes ──────────────
+  useEffect(() => {
+    // Disconnect previous socket
+    if (socketRef.current) {
+      socketRef.current.disconnect();
+      socketRef.current = null;
+    }
+
+    if (!workflowId) return;
+
+    // Reset all workflow-specific state before loading new workspace
+    setAgents([]);
+    setTasks([]);
+    setLogs([]);
+    setNodes([]);
+    setEdges([]);
+    setSessionData(null);
+    setWfStatus('Pending');
+    setValidationResult(null);
+    setSelectedId(null);
+    setEditingAgent(null);
+    setWaitingTasks([]);
+    setShowReview(false);
+    setLoadError(null);
+
+    // If agents were passed via router state (Command Center flow), use them directly
+    if (locState.agents?.length) {
+      const { nodes: n, edges: e } = buildGraph(locState.agents);
+      setAgents(locState.agents);
+      setTasks(locState.tasks   || []);
+      setSessionData(locState.session  || null);
+      setWfStatus(locState.session?.status || 'Pending');
+      setNodes(n);
+      setEdges(e);
+      // Show review only for AI-generated workflows (not project workspaces)
+      if (!skipReview && locState.session) {
+        setShowReview(true);
+      }
+    } else {
+      // Fetch from backend
+      setLoading(true);
+      axios.get(`${API}/api/workflow/${workflowId}/tree`)
+        .then(res => {
+          const { workflow, agents: a, tasks: t, session } = res.data;
+          const agentList = a || [];
+          const taskList  = t || [];
+          const { nodes: n, edges: e } = buildGraph(agentList);
+
+          setAgents(agentList);
+          setTasks(taskList);
+          setSessionData(session || null);
+          setWfStatus(workflow?.status || 'Pending');
+          setValidationResult(session?.validationResult || null);
+          setNodes(n);
+          setEdges(e);
+
+          // Review only for AI-generated workflows that haven't been approved
+          const isAIWorkflow = session?.prompt && session.prompt !== 'Project Workspace';
+          if (!skipReview && isAIWorkflow && workflow?.status === 'Pending' && !session?.reviewApproved) {
+            setShowReview(true);
+          }
+
+          console.log(`[Workspace] Loaded — Agents: ${agentList.length}, Tasks: ${taskList.length}, Nodes: ${n.length}`);
+        })
+        .catch(err => {
+          console.error('[Workspace] Tree fetch failed:', err);
+          setLoadError(err.message || 'Failed to load workspace');
+        })
+        .finally(() => setLoading(false));
+    }
+
+    // Fetch logs
+    axios.get(`${API}/api/workflow/${workflowId}/logs`)
+      .then(r => setLogs(r.data || []))
+      .catch(console.error);
+
+    // ── WebSocket setup ─────────────────────────────────────────────────────
+    const sock = io(API);
+    socketRef.current = sock;
+
+    sock.on('connect', () => sock.emit('join_workflow', workflowId));
+
+    sock.on('workflow_log',      d => setLogs(prev => [...prev, d]));
+    sock.on('workflow_status',   d => { setWfStatus(d.status); if (d.status === 'Running') setShowReview(false); });
+    sock.on('validation_result', d => setValidationResult(d));
+
+    sock.on('workflow_tree_ready', d => {
+      if (d.agents) {
+        const { nodes: n, edges: e } = buildGraph(d.agents);
+        setAgents(d.agents); setNodes(n); setEdges(e);
+      }
+      if (d.tasks)   setTasks(d.tasks);
+      if (d.session) setSessionData(d.session);
+    });
+
+    sock.on('agent_created', d => {
+      setAgents(prev => {
+        const next = [...prev, d.agent];
+        const { nodes: n, edges: e } = buildGraph(next);
+        setNodes(n); setEdges(e);
+        return next;
+      });
+    });
+
+    sock.on('agent_deleted', d => {
+      setAgents(prev => {
+        const next = prev.filter(a => a._id !== d.agentId);
+        const { nodes: n, edges: e } = buildGraph(next);
+        setNodes(n); setEdges(e);
+        return next;
+      });
+    });
+
+    sock.on('agent_updated', d => {
+      setAgents(prev => prev.map(a => a._id === d.agent._id ? d.agent : a));
+      setNodes(nds => nds.map(n => n.id === d.agent._id
+        ? { ...n, data: { ...n.data, label: d.agent.name, role: d.agent.role, model: d.agent.model, status: d.agent.status } }
+        : n
+      ));
+    });
+
+    sock.on('task_status', d => {
+      setTasks(prev => prev.map(t => t._id === d.taskId ? { ...t, status: d.status } : t));
+      if (d.status === 'Waiting Approval') setWaitingTasks(prev => prev.find(t => t.taskId === d.taskId) ? prev : [...prev, d]);
+      else setWaitingTasks(prev => prev.filter(t => t.taskId !== d.taskId));
+    });
+
+    return () => { sock.disconnect(); socketRef.current = null; };
+  }, [workflowId]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ── Graph interaction handlers ────────────────────────────────────────────
+  const selectAgent = useCallback((id) => {
+    setSelectedId(id);
+    setEditingAgent(id ? (prev_agents => ({ ...prev_agents.find(a => a._id === id) })) : null);
+  }, []);
+
+  // We need agents in scope for selectAgent, so use a ref to avoid stale closure
+  const agentsRef = useRef(agents);
+  useEffect(() => { agentsRef.current = agents; }, [agents]);
+
+  const handleNodeClick = useCallback((_, node) => {
+    setSelectedId(node.id);
+    setEditingAgent({ ...agentsRef.current.find(a => a._id === node.id) });
+  }, []);
+
+  const saveProperties = async () => {
+    if (!editingAgent) return;
+    try {
+      const res = await axios.patch(`${API}/api/agents/${editingAgent._id}`, editingAgent);
+      setAgents(prev => prev.map(a => a._id === res.data._id ? res.data : a));
+      setEditingAgent(res.data);
+      setNodes(nds => nds.map(n => n.id === res.data._id
+        ? { ...n, data: { ...n.data, label: res.data.name, role: res.data.role, model: res.data.model } }
+        : n
+      ));
+    } catch (err) { alert('Save failed: ' + err.message); }
+  };
+
+  const startExecution = async () => {
+    try { setShowReview(false); await axios.post(`${API}/api/workflow/execute`, { workflowId }); }
+    catch (err) { console.error(err); }
+  };
+
+  const runValidation = async () => {
+    try { await axios.post(`${API}/api/workflow/${workflowId}/validate`); }
+    catch (err) { console.error(err); }
+  };
+
+  const onConnect = useCallback(async (params) => {
+    const newEdge = {
+      id: `e-${params.source}-${params.target}`,
+      source: params.source, target: params.target,
+      animated: false, style: { stroke: C.blue, strokeWidth: 1.5 },
+      markerEnd: { type: MarkerType.ArrowClosed, color: C.blue }
+    };
+    setEdges(eds => [...eds.filter(e => e.target !== params.target), newEdge]);
+    try {
+      await axios.patch(`${API}/api/agents/${params.target}`, { parentAgentId: params.source });
+    } catch (err) {
+      setEdges(eds => eds.filter(e => e.id !== newEdge.id));
+      console.error('Connect failed:', err);
+    }
+  }, [setEdges]);
+
+  const onDragOver = useCallback(e => { e.preventDefault(); e.dataTransfer.dropEffect = 'move'; }, []);
+
+  const onDrop = useCallback(async (event) => {
+    event.preventDefault();
+    const templateId = event.dataTransfer.getData('application/reactflow');
+    if (!templateId || !workflowId) return;
+    const template = templates.find(t => t._id === templateId);
+    if (!template) return;
+    try {
+      const res = await axios.post(`${API}/api/agents`, {
+        workflowId, projectId: selectedProjectId,
+        name: template.name, role: template.role, type: template.type,
+        model: template.model || 'default', provider: template.provider || 'gemini',
+        assignedTools: template.assignedTools || [], systemPrompt: template.systemPrompt || ''
+      });
+      setAgents(prev => {
+        const next = [...prev, res.data];
+        const { nodes: n, edges: e } = buildGraph(next);
+        setNodes(n); setEdges(e);
+        return next;
+      });
+    } catch (err) { console.error('Drop failed:', err); }
+  }, [workflowId, selectedProjectId, templates, setNodes, setEdges]);
+
+  // ── Project management ────────────────────────────────────────────────────
+  const createProject = async () => {
+    const name = window.prompt('Enter Project Name:');
+    if (!name) return;
+    try {
+      const res = await axios.post(`${API}/api/projects`, { name, description: 'New AI Project Workspace' });
+      setProjects(prev => [res.data, ...prev]);
+    } catch (err) { console.error(err); }
+  };
+
+  const openProjectWorkspace = (projectId) => {
+    setSelectedProjectId(projectId);
+    axios.get(`${API}/api/workflow?projectId=${projectId}`).then(res => {
+      if (res.data && res.data.length > 0) {
+        navigate('/workflows', { state: { workflowId: res.data[0]._id, projectId, skipReview: true } });
+      } else {
+        axios.post(`${API}/api/workflow/empty`, { projectId }).then(r => {
+          navigate('/workflows', { state: { workflowId: r.data.workflowId, projectId, skipReview: true } });
+        }).catch(console.error);
+      }
+    }).catch(console.error);
+  };
+
+  const deleteProject = async (e, projectId) => {
+    e.preventDefault(); e.stopPropagation();
+    if (!window.confirm('Delete this project?')) return;
+    try {
+      await axios.delete(`${API}/api/projects/${projectId}`);
+      setProjects(prev => prev.filter(p => p._id !== projectId));
+      if (selectedProjectId === projectId) setSelectedProjectId(null);
+    } catch (err) { alert('Delete failed'); }
+  };
+
+  // ── RENDER: Loading ───────────────────────────────────────────────────────
+  if (workflowId && loading) {
+    return (
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', background: 'var(--bg-0)' }}>
+        <motion.div animate={{ rotate: 360 }} transition={{ repeat: Infinity, duration: 1.2, ease: 'linear' }}
+          style={{ width: 48, height: 48, borderRadius: '50%', border: '3px solid var(--border)', borderTopColor: C.indigo }}
+        />
+        <span style={{ fontSize: '14px', color: 'var(--text-2)' }}>Loading workspace…</span>
+      </div>
+    );
+  }
+
+  // ── RENDER: Error ─────────────────────────────────────────────────────────
+  if (workflowId && loadError) {
+    return (
+      <div style={{ height: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: '16px', background: 'var(--bg-0)' }}>
+        <div style={{ fontSize: '32px' }}>⚠️</div>
+        <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)' }}>Failed to load workspace</h2>
+        <p style={{ fontSize: '13px', color: 'var(--text-2)' }}>{loadError}</p>
+        <button className="btn btn-primary" onClick={() => { setLoadError(null); setLoading(true); navigate(0); }}>Retry</button>
+        <button className="btn btn-ghost" style={{ fontSize: '12px' }} onClick={() => navigate('/workflows', { state: {} })}>← Back to Projects</button>
+      </div>
+    );
+  }
+
+  // ── RENDER: Projects Dashboard (no workflow selected) ─────────────────────
+  if (!workflowId) {
+    return (
+      <div style={{ height: '100%', background: 'var(--bg-0)', display: 'flex', flexDirection: 'column' }}>
+        <div style={{ padding: '40px', maxWidth: '1200px', margin: '0 auto', width: '100%' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
+            <div>
+              <h1 style={{ fontSize: '28px', fontWeight: 800, color: 'var(--text)' }}>Projects</h1>
+              <p style={{ color: 'var(--text-2)' }}>Select a project workspace or create a new one.</p>
+            </div>
+            <button className="btn btn-primary" onClick={createProject} style={{ padding: '10px 20px', borderRadius: '8px', fontWeight: 600 }}>
+              + New Project
+            </button>
+          </div>
+
+          {projects.length === 0 ? (
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', height: '300px', gap: '12px', color: 'var(--text-faint)', border: '1px dashed var(--border)', borderRadius: '16px' }}>
+              <div style={{ fontSize: '32px' }}>🗂️</div>
+              <p>No projects yet. Click "New Project" to get started.</p>
+            </div>
+          ) : (
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: '20px' }}>
+              {projects.map(p => (
+                <div key={p._id} onClick={() => openProjectWorkspace(p._id)}
+                  style={{ background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: '16px', padding: '24px', cursor: 'pointer', transition: 'border-color 0.2s', position: 'relative' }}
+                  onMouseOver={e => e.currentTarget.style.borderColor = C.indigo}
+                  onMouseOut={e => e.currentTarget.style.borderColor = 'var(--border)'}
+                >
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)', marginBottom: '8px' }}>{p.name}</div>
+                    <button onClick={e => deleteProject(e, p._id)}
+                      style={{ background: 'transparent', border: 'none', color: 'var(--text-faint)', cursor: 'pointer', fontSize: '14px', transition: 'color 0.2s', padding: '2px 6px' }}
+                      onMouseOver={e => e.currentTarget.style.color = C.red}
+                      onMouseOut={e => e.currentTarget.style.color = 'var(--text-faint)'}
+                      title="Delete Project"
+                    >✖</button>
+                  </div>
+                  <div style={{ fontSize: '13px', color: 'var(--text-2)', marginBottom: '16px' }}>{p.description || 'Project workspace'}</div>
+                  <div style={{ display: 'flex', gap: '12px', fontSize: '12px', color: 'var(--text-faint)' }}>
+                    <span>{p.createdAt ? new Date(p.createdAt).toLocaleDateString() : '—'}</span>
+                    <span>•</span>
+                    <span>{p.workflowCount || 0} Workflows</span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // ── RENDER: Workflow Studio ───────────────────────────────────────────────
+  return (
+    <div style={{ height: '100%', display: 'flex', flexDirection: 'column', background: 'var(--bg-0)', overflow: 'hidden' }}>
+
+      {/* TOP BAR */}
+      <div style={{ height: '52px', borderBottom: '1px solid var(--border)', background: 'var(--bg-1)', display: 'flex', alignItems: 'center', padding: '0 20px', gap: '16px', flexShrink: 0 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ width: 8, height: 8, borderRadius: '50%', background: wfStatus === 'Running' ? C.amber : wfStatus === 'Completed' ? C.green : wfStatus === 'Failed' ? C.red : C.gray, animation: wfStatus === 'Running' ? 'pulse 2s infinite' : 'none' }} />
+          <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)' }}>Workflow Studio</span>
+          <select className="input-dark"
+            style={{ padding: '4px 8px', fontSize: '11px', borderRadius: '6px', marginLeft: '10px', width: '160px', background: 'var(--bg-2)', border: '1px solid var(--border)', color: 'var(--text)' }}
+            value={selectedProjectId || ''}
+            onChange={e => openProjectWorkspace(e.target.value)}
+          >
+            <option value="" disabled>Switch Project</option>
+            {projects.map(p => (<option key={p._id} value={p._id}>{p.name}</option>))}
+          </select>
+          <span style={{ fontSize: '11px', color: 'var(--text-2)', background: 'var(--bg-2)', padding: '2px 8px', borderRadius: '6px' }}>{wfStatus}</span>
+        </div>
+        <div style={{ flex: 1 }} />
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <button className="btn btn-ghost" style={{ fontSize: '12px', padding: '4px 10px' }} onClick={() => navigate('/workflows', { state: {} })}>← Projects</button>
+          {(wfStatus === 'ReviewPending' || wfStatus === 'Pending') && (
+            <button className="btn btn-outline" style={{ padding: '6px 14px', fontSize: '12px' }} onClick={() => setShowReview(s => !s)}>
+              {showReview ? 'Hide Review' : 'Show Review'}
+            </button>
+          )}
+          {(wfStatus === 'ReviewPending' || wfStatus === 'Pending' || wfStatus === 'Paused') && (
+            <button className="btn btn-primary" style={{ padding: '6px 18px', fontSize: '12px', fontWeight: 700, borderRadius: '8px' }} onClick={startExecution}>
+              ▶ Start Execution
+            </button>
+          )}
+          {wfStatus === 'Running' && (
+            <button className="btn btn-outline" style={{ padding: '6px 18px', fontSize: '12px', color: C.red, borderColor: C.red }} onClick={() => axios.post(`${API}/api/workflow/cancel`, { workflowId })}>
+              ⏹ Cancel
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* REVIEW OVERLAY */}
+      <AnimatePresence>
+        {showReview && (
+          <motion.div initial={{ opacity: 0, y: -20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }}
+            style={{ position: 'absolute', top: 52, left: 0, right: 0, bottom: 0, background: 'rgba(10,10,15,0.95)', backdropFilter: 'blur(8px)', zIndex: 50, display: 'flex', flexDirection: 'column', padding: '40px', overflowY: 'auto' }}
+          >
+            <div style={{ maxWidth: '900px', margin: '0 auto', width: '100%' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '24px' }}>
+                <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text)' }}>Pre-Execution Review</h2>
+                <div style={{ display: 'flex', gap: '12px' }}>
+                  <button className="btn btn-outline" onClick={() => setShowReview(false)}>Edit in Studio</button>
+                  <button className="btn btn-primary" onClick={startExecution}>Approve & Execute</button>
+                </div>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+                <div style={{ background: 'var(--bg-1)', padding: '20px', borderRadius: '16px', border: '1px solid var(--border)' }}>
+                  <h3 style={{ fontSize: '13px', color: 'var(--text-faint)', textTransform: 'uppercase', marginBottom: '16px' }}>Blueprint Estimates</h3>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}><span>Complexity:</span><strong style={{ color: C.indigo }}>{(sessionData?.complexityTier || 'medium').toUpperCase()}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}><span>Agents deployed:</span><strong>{agents.length}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}><span>Total Tasks:</span><strong>{tasks.length}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '12px' }}><span>Est. Time:</span><strong>{sessionData?.estimates?.time || '~2m'}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span>Est. Cost:</span><strong style={{ color: C.green }}>{sessionData?.estimates?.cost || '<$0.01'}</strong></div>
+                </div>
+                <div style={{ background: 'var(--bg-1)', padding: '20px', borderRadius: '16px', border: '1px solid var(--border)' }}>
+                  <h3 style={{ fontSize: '13px', color: 'var(--text-faint)', textTransform: 'uppercase', marginBottom: '16px' }}>Execution Plan</h3>
+                  {sessionData?.executionPlan?.phases?.map((p, i) => (
+                    <div key={i} style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', marginBottom: '12px' }}>
+                      <div style={{ width: 24, height: 24, borderRadius: '50%', background: 'var(--bg-2)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '11px', fontWeight: 700 }}>{p.phase}</div>
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 600 }}>{p.name}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--text-2)' }}>{p.tasks?.length || 0} tasks {p.parallel ? '(Parallel)' : '(Sequential)'}</div>
+                      </div>
+                    </div>
+                  )) || <div style={{ fontSize: '12px', color: 'var(--text-2)' }}>Standard linear execution</div>}
+                </div>
+              </div>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* MAIN BODY */}
+      <div style={{ flex: 1, display: 'flex', overflow: 'hidden' }}>
+        {/* LEFT PANEL — AI Workforce */}
+        <div style={{ width: '272px', borderRight: '1px solid var(--border)', background: 'var(--bg-1)', display: 'flex', flexDirection: 'column' }}>
+          <div style={{ padding: '14px 16px 10px', borderBottom: '1px solid var(--border)' }}>
+            <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-1)', letterSpacing: '1px' }}>AI WORKFORCE</div>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', padding: '10px' }}>
+            {agents.length === 0 && templates.length === 0 && (
+              <div style={{ padding: '20px', textAlign: 'center', color: 'var(--text-faint)', fontSize: '12px' }}>No agents loaded</div>
+            )}
+            {['Prime', 'Manager', 'Worker'].map(type => {
+              const active    = agents.filter(a => a.type === type);
+              const tmplGroup = templates.filter(t => t.type === type);
+              if (!active.length && !tmplGroup.length) return null;
+              return (
+                <div key={type} style={{ marginBottom: '16px' }}>
+                  <div style={{ fontSize: '10px', fontWeight: 700, color: 'var(--text-faint)', letterSpacing: '1px', padding: '0 4px 6px', textTransform: 'uppercase' }}>{type}s</div>
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                    {active.map(agent => (
+                      <div key={agent._id} onClick={() => { setSelectedId(agent._id); setEditingAgent({ ...agent }); }}
+                        style={{ padding: '10px 12px', background: selectedId === agent._id ? `${TYPE_COLORS[agent.type]}12` : 'var(--bg-2)', border: `1px solid ${selectedId === agent._id ? TYPE_COLORS[agent.type] : 'var(--border)'}`, borderRadius: '10px', cursor: 'pointer' }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ width: 28, height: 28, borderRadius: '7px', background: `${TYPE_COLORS[agent.type]}18`, display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px' }}>{TYPE_ICONS[agent.type]}</div>
+                          <div style={{ flex: 1, overflow: 'hidden' }}>
+                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text)', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{agent.name}</div>
+                            <div style={{ fontSize: '10px', color: 'var(--text-2)', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{agent.role}</div>
+                          </div>
+                          <div style={{ width: 7, height: 7, borderRadius: '50%', background: STATUS_COLORS[agent.status] || C.gray }} />
+                        </div>
+                      </div>
+                    ))}
+                    {tmplGroup.map(tmpl => (
+                      <div key={tmpl._id} draggable
+                        onDragStart={e => { e.dataTransfer.setData('application/reactflow', tmpl._id); e.dataTransfer.effectAllowed = 'move'; }}
+                        style={{ padding: '10px 12px', background: 'var(--bg-1)', border: '1px dashed var(--border)', borderRadius: '10px', cursor: 'grab', opacity: 0.8 }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                          <div style={{ width: 28, height: 28, borderRadius: '7px', background: 'var(--bg-2)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '13px' }}>{TYPE_ICONS[tmpl.type]}</div>
+                          <div style={{ flex: 1, overflow: 'hidden' }}>
+                            <div style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-2)', whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{tmpl.name}</div>
+                            <div style={{ fontSize: '10px', color: 'var(--text-faint)' }}>Drag to Add</div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* CENTER — React Flow Canvas */}
+        <div style={{ flex: 1, position: 'relative' }} className="reactflow-wrapper">
+          {!loading && agents.length === 0 && (
+            <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', zIndex: 10, pointerEvents: 'none' }}>
+              <div style={{ width: 64, height: 64, borderRadius: '16px', background: 'var(--bg-2)', border: '1px dashed var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '24px', marginBottom: '16px' }}>📥</div>
+              <h2 style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)', marginBottom: '8px' }}>Empty Workflow</h2>
+              <p style={{ fontSize: '13px', color: 'var(--text-faint)', maxWidth: '260px', textAlign: 'center' }}>Drag agents from the left panel to start building your team.</p>
+            </div>
+          )}
+          <ReactFlowProvider>
+            <ReactFlow
+              nodes={nodes.map(n => ({ ...n, selected: n.id === selectedId }))}
+              edges={edges}
+              onNodesChange={onNodesChange}
+              onEdgesChange={onEdgesChange}
+              onNodeClick={handleNodeClick}
+              onPaneClick={() => { setSelectedId(null); setEditingAgent(null); }}
+              onConnect={onConnect}
+              onDrop={onDrop}
+              onDragOver={onDragOver}
+              nodeTypes={nodeTypes}
+              fitView
+              fitViewOptions={{ padding: 0.3 }}
+              minZoom={0.15}
+              maxZoom={2}
+              style={{ background: 'var(--bg-0)' }}
+            >
+              <Background variant={BackgroundVariant.Dots} gap={20} size={1} color="var(--border)" />
+              <Controls showInteractive={false} style={{ background: 'var(--bg-1)', border: '1px solid var(--border)', borderRadius: '10px' }} />
+            </ReactFlow>
+          </ReactFlowProvider>
+        </div>
+
+        {/* RIGHT PANEL — Properties Drawer */}
+        <div style={{ width: editingAgent ? '340px' : '0px', borderLeft: editingAgent ? '1px solid var(--border)' : 'none', background: 'var(--bg-1)', display: 'flex', flexDirection: 'column', transition: 'width 0.3s cubic-bezier(0.4, 0, 0.2, 1)', overflow: 'hidden', flexShrink: 0 }}>
+          <div style={{ padding: '14px 16px 10px', borderBottom: '1px solid var(--border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', width: '340px' }}>
+            <div style={{ fontSize: '11px', fontWeight: 700, color: 'var(--text-1)', letterSpacing: '1px' }}>PROPERTIES</div>
+            <button className="btn btn-ghost" style={{ padding: '4px', fontSize: '10px' }} onClick={() => { setSelectedId(null); setEditingAgent(null); }}>✖</button>
+          </div>
+          <div style={{ flex: 1, overflowY: 'auto', padding: '16px', width: '340px' }}>
+            {!editingAgent ? null : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
+                {/* Read-only info */}
+                <div style={{ background: 'var(--bg-2)', padding: '12px', borderRadius: '8px', fontSize: '11px', display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: 'var(--text-faint)' }}>Status</span><strong style={{ color: STATUS_COLORS[editingAgent.status] || C.gray }}>{editingAgent.status || 'Pending'}</strong></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: 'var(--text-faint)' }}>Current Task</span><span style={{ maxWidth: '180px', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{tasks.find(t => t.agentId === editingAgent._id && t.status === 'Running')?.name || 'None'}</span></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: 'var(--text-faint)' }}>Parent</span><span>{agents.find(a => a._id === editingAgent.parentAgentId)?.name || 'None'}</span></div>
+                  <div style={{ display: 'flex', justifyContent: 'space-between' }}><span style={{ color: 'var(--text-faint)' }}>Children</span><span>{agents.filter(a => a.parentAgentId === editingAgent._id).length} agents</span></div>
+                </div>
+
+                <PropSection label="NAME"><input className="input-dark" value={editingAgent.name || ''} onChange={e => setEditingAgent(a => ({ ...a, name: e.target.value }))} style={{ borderRadius: '8px', fontSize: '13px', width: '100%' }} /></PropSection>
+                <PropSection label="ROLE"><input className="input-dark" value={editingAgent.role || ''} onChange={e => setEditingAgent(a => ({ ...a, role: e.target.value }))} style={{ borderRadius: '8px', fontSize: '13px', width: '100%' }} /></PropSection>
+                <PropSection label="DESCRIPTION"><textarea className="input-dark" rows={2} value={editingAgent.description || ''} onChange={e => setEditingAgent(a => ({ ...a, description: e.target.value }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%', resize: 'vertical' }} /></PropSection>
+                <PropSection label="SYSTEM PROMPT"><textarea className="input-dark" rows={3} value={editingAgent.systemPrompt || ''} onChange={e => setEditingAgent(a => ({ ...a, systemPrompt: e.target.value }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%', resize: 'vertical' }} /></PropSection>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <PropSection label="PROVIDER"><select className="input-dark" value={editingAgent.provider || 'gemini'} onChange={e => setEditingAgent(a => ({ ...a, provider: e.target.value }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%' }}>{PROVIDERS.map(p => <option key={p} value={p}>{p}</option>)}</select></PropSection>
+                  <PropSection label="MODEL"><input className="input-dark" value={editingAgent.model || 'default'} onChange={e => setEditingAgent(a => ({ ...a, model: e.target.value }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%' }} /></PropSection>
+                </div>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <PropSection label="MEMORY SCOPE"><select className="input-dark" value={editingAgent.memoryScope || 'task'} onChange={e => setEditingAgent(a => ({ ...a, memoryScope: e.target.value }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%' }}><option value="task">Task</option><option value="workflow">Workflow</option><option value="global">Global</option></select></PropSection>
+                  <PropSection label="TEMPERATURE"><input type="number" step="0.1" min="0" max="2" className="input-dark" value={editingAgent.temperature ?? 0.3} onChange={e => setEditingAgent(a => ({ ...a, temperature: parseFloat(e.target.value) }))} style={{ borderRadius: '8px', fontSize: '12px', width: '100%' }} /></PropSection>
+                </div>
+
+                <PropSection label="ALLOWED TOOLS">
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px' }}>
+                    {ALL_TOOLS.map(t => {
+                      const active = (editingAgent.assignedTools || []).includes(t);
+                      return <button key={t} onClick={() => setEditingAgent(a => ({ ...a, assignedTools: active ? a.assignedTools.filter(x => x !== t) : [...(a.assignedTools || []), t] }))} style={{ fontSize: '10px', padding: '4px 8px', background: active ? `${C.indigo}18` : 'var(--bg-2)', color: active ? C.indigo : 'var(--text-2)', border: `1px solid ${active ? C.indigo : 'var(--border)'}`, borderRadius: '6px' }}>{t}</button>;
+                    })}
+                  </div>
+                </PropSection>
+
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+                  <button className="btn btn-outline" style={{ padding: '10px', borderRadius: '10px', fontSize: '12px', color: C.red, borderColor: 'rgba(239,68,68,0.2)' }} onClick={async () => {
+                    if (!window.confirm('Delete agent?')) return;
+                    try {
+                      await axios.delete(`${API}/api/agents/${editingAgent._id}`);
+                      setAgents(prev => {
+                        const next = prev.filter(a => a._id !== editingAgent._id);
+                        const { nodes: n, edges: e } = buildGraph(next);
+                        setNodes(n); setEdges(e); return next;
+                      });
+                      setEditingAgent(null); setSelectedId(null);
+                    } catch (err) { alert('Delete failed: ' + err.message); }
+                  }}>Delete</button>
+                  <button className="btn btn-outline" style={{ padding: '10px', borderRadius: '10px', fontSize: '12px' }} onClick={async () => {
+                    try {
+                      const res = await axios.post(`${API}/api/agents/${editingAgent._id}/duplicate`);
+                      setAgents(prev => {
+                        const next = [...prev, res.data];
+                        const { nodes: n, edges: e } = buildGraph(next);
+                        setNodes(n); setEdges(e); return next;
+                      });
+                    } catch (err) { alert('Duplicate failed: ' + err.message); }
+                  }}>Duplicate</button>
+                </div>
+
+                <button className="btn btn-primary" style={{ width: '100%', padding: '12px', borderRadius: '10px', fontSize: '13px', fontWeight: 700, marginTop: '8px' }} onClick={saveProperties}>Save Changes</button>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* BOTTOM CONSOLE */}
+      <div style={{ flexShrink: 0, height: consoleExpanded ? '200px' : '40px', borderTop: '1px solid var(--border)', background: '#0a0a0f', display: 'flex', flexDirection: 'column', transition: 'height 0.25s ease' }}>
+        <div style={{ height: '40px', display: 'flex', alignItems: 'center', padding: '0 16px', gap: '12px', cursor: 'pointer' }} onClick={() => setConsoleExpanded(s => !s)}>
+          <span style={{ fontSize: '10px', fontWeight: 700, color: '#22c55e', letterSpacing: '1px' }}>▶ OUTPUT CONSOLE</span>
+          <div style={{ flex: 1 }} />
+          <span style={{ fontSize: '11px', color: 'rgba(255,255,255,0.3)' }}>{consoleExpanded ? '▼' : '▲'}</span>
+        </div>
+        {consoleExpanded && (
+          <div style={{ flex: 1, overflowY: 'auto', padding: '8px 16px', display: 'flex', flexDirection: 'column', gap: '3px', fontFamily: 'monospace' }}>
+            {logs.map((log, i) => (
+              <div key={i} style={{ display: 'flex', gap: '10px', fontSize: '11px', color: log.type === 'error' ? '#f87171' : log.type === 'success' ? '#4ade80' : log.type === 'warning' ? '#fbbf24' : 'rgba(255,255,255,0.65)' }}>
+                <span style={{ color: 'rgba(255,255,255,0.2)', width: '64px' }}>{new Date(log.timestamp || log.createdAt).toLocaleTimeString()}</span>
+                {log.stage && <span style={{ color: '#818cf8', width: '120px' }}>[{log.stage}]</span>}
+                <span>{log.message}</span>
+              </div>
+            ))}
+            <div ref={logsEndRef} />
+          </div>
+        )}
+      </div>
+
+      {/* FOOTER */}
+      <div style={{ height: '32px', background: 'var(--bg-1)', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', padding: '0 20px', gap: '24px', fontSize: '11px', color: 'var(--text-2)' }}>
+        <div><strong>Phase:</strong> {sessionData?.currentPhase || 1}</div>
+        <div><strong>Tokens:</strong> {sessionData?.tokenUsage || 0}</div>
+        <div><strong>Cost:</strong> {sessionData?.actualCost || '$0.0000'}</div>
+        <div style={{ flex: 1 }} />
+        {validationResult && (
+          <div style={{ color: validationResult.passed ? C.green : C.amber }}>
+            {validationResult.passed ? '✅ Validation Passed' : '⚠️ Validation Failed'}
+          </div>
+        )}
+        {(wfStatus === 'Completed' || wfStatus === 'Failed') && (
+          <button className="btn btn-ghost" style={{ padding: '2px 8px', fontSize: '10px', borderRadius: '4px' }} onClick={runValidation}>Run Validator</button>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function PropSection({ label, children }) {
+  return (
+    <div>
+      <div style={{ fontSize: '9px', fontWeight: 700, color: 'var(--text-faint)', letterSpacing: '1px', marginBottom: '6px' }}>{label}</div>
+      {children}
+    </div>
+  );
+}

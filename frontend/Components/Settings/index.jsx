@@ -1,7 +1,9 @@
 import { useState, useEffect } from 'react';
 import { motion } from 'framer-motion';
 import { useNavigate } from 'react-router-dom';
+import axios from 'axios';
 
+// ─── Reusable UI Components ──────────────────────────────────────────
 const Section = ({ title, sub, children, delay = 0 }) => (
   <motion.div className="glass-card" style={{ padding: '24px', marginBottom: '20px' }}
     initial={{ opacity: 0, y: 14 }} animate={{ opacity: 1, y: 0 }} transition={{ delay, duration: 0.35 }}>
@@ -13,7 +15,7 @@ const Section = ({ title, sub, children, delay = 0 }) => (
   </motion.div>
 );
 
-const Field = ({ label, value, type = 'text', hint, onChange }) => (
+const Field = ({ label, value, type = 'text', hint, onChange, placeholder }) => (
   <div style={{ marginBottom: '16px' }}>
     <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-1)', display: 'block', marginBottom: '8px', textTransform: 'uppercase', letterSpacing: '0.5px' }}>{label}</label>
     <input 
@@ -21,259 +23,229 @@ const Field = ({ label, value, type = 'text', hint, onChange }) => (
       type={type} 
       value={value} 
       onChange={onChange}
-      placeholder={hint} 
+      placeholder={placeholder || hint} 
       style={{ borderRadius: '10px' }} 
     />
   </div>
 );
 
-const ApiKeyRow = ({ id, name, value, status, onRevoke }) => {
-  const [revealed, setRevealed] = useState(false);
-  return (
-    <div style={{
-      display: 'flex', alignItems: 'center', gap: '12px',
-      padding: '14px 16px', background: 'var(--bg-1)',
-      border: '1px solid var(--border)', borderRadius: '12px', marginBottom: '10px',
-    }}>
-      <div style={{ width: '8px', height: '8px', borderRadius: '50%', background: 'var(--green)' }} />
-      <div style={{ flex: 1 }}>
-        <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)' }}>{name}</div>
-        <div style={{ fontSize: '12px', color: 'var(--text-2)', fontFamily: 'monospace', marginTop: '4px', letterSpacing: '1px' }}>
-          {revealed ? value : '••••••••••••••••••••' + value.slice(-4)}
-        </div>
-      </div>
-      <span className="badge badge-green">{status}</span>
-      <button className="btn btn-ghost" style={{ padding: '6px 12px', fontSize: '11px', borderRadius: '8px' }} onClick={() => setRevealed(r => !r)}>
-        {revealed ? 'Hide' : 'Reveal'}
-      </button>
-      <button onClick={() => onRevoke(id)} className="btn btn-ghost" style={{ padding: '6px 12px', fontSize: '11px', borderRadius: '8px', color: 'var(--red)', borderColor: 'var(--red-dim)' }}>
-        Revoke
-      </button>
-    </div>
-  );
-};
+const PROVIDERS = [
+  { id: 'gemini', name: 'Google Gemini', color: '#10b981' },
+  { id: 'openai', name: 'OpenAI', color: '#6366f1' },
+  { id: 'claude', name: 'Anthropic Claude', color: '#f59e0b' },
+  { id: 'grok', name: 'xAI Grok', color: '#a855f7' },
+  { id: 'openrouter', name: 'OpenRouter', color: '#06b6d4' },
+  { id: 'ollama', name: 'Ollama (Local)', color: '#ec4899' }
+];
 
-const ModelRow = ({ name, provider, active, color, onToggle }) => (
-  <div style={{
-    display: 'flex', alignItems: 'center', gap: '12px',
-    padding: '14px 16px',
-    background: active ? `${color}0A` : 'var(--bg-1)',
-    border: `1px solid ${active ? color + '25' : 'var(--border)'}`,
-    borderRadius: '12px', marginBottom: '10px',
-  }}>
-    <div style={{
-      width: '36px', height: '36px', borderRadius: '10px',
-      background: `${color}15`, border: `1px solid ${color}25`,
-      display: 'flex', alignItems: 'center', justifyContent: 'center',
-      fontSize: '11px', fontWeight: 800, color, flexShrink: 0,
-    }}>{name.slice(0,2).toUpperCase()}</div>
-    <div style={{ flex: 1 }}>
-      <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--text)' }}>{name}</div>
-      <div style={{ fontSize: '12px', color: 'var(--text-2)' }}>{provider}</div>
-    </div>
-    {active
-      ? <button onClick={() => onToggle(name)} className="btn btn-ghost" style={{ padding: '6px 14px', fontSize: '11px', borderRadius: '8px', color: 'var(--text-2)' }}>Disconnect</button>
-      : <button onClick={() => onToggle(name)} className="btn btn-outline" style={{ padding: '6px 14px', fontSize: '11px', borderRadius: '8px' }}>Connect</button>
-    }
-  </div>
-);
-
-const UsageBar = ({ label, value, display, color, delay }) => (
-  <motion.div style={{ marginBottom: '18px' }}
-    initial={{ opacity: 0, x: -8 }} animate={{ opacity: 1, x: 0 }} transition={{ delay }}>
-    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
-      <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--text-1)' }}>{label}</span>
-      <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--text)' }}>{display}</span>
-    </div>
-    <div className="progress-track">
-      <motion.div className="progress-fill" style={{ background: color, width: `${value}%` }} />
-    </div>
-  </motion.div>
-);
-
-const Settings = ({ user, setUser }) => {
+export default function Settings() {
   const navigate = useNavigate();
-
-  // Initialize draft state with global user, or empty defaults if logged out.
-  const [draftUser, setDraftUser] = useState({
-    name: user?.name ?? "Guest User",
-    role: user?.role ?? "Workspace Admin",
-    email: user?.email ?? "guest@neuroloom.ai",
-    company: user?.company ?? "NeuroLoom Inc.",
-    workspace: user?.workspace ?? "neuroloom-workspace",
-    github: user?.github ?? "github.com/guest"
+  
+  const [config, setConfig] = useState({
+    activeProvider: 'gemini',
+    selectedModel: '',
+    fallbackOrder: ['gemini', 'openrouter', 'ollama', 'openai'],
+    systemConfig: {
+      maxWorkflowDepth: 5,
+      maxWorkerAgents: 10,
+      retryCount: 3,
+      executionTimeout: 300,
+      parallelExecution: true,
+      loggingLevel: 'verbose'
+    }
   });
 
-  // Keep draft in sync if global user changes externally
+  const [providerStatuses, setProviderStatuses] = useState({});
+  const [apiKeys, setApiKeys] = useState({
+    gemini: '', openai: '', claude: '', grok: '', openrouter: '', ollama: 'http://localhost:11434'
+  });
+  const [loading, setLoading] = useState(true);
+
+  // Load config on mount
   useEffect(() => {
-    if (user) {
-      setDraftUser({
-        name: user.name ?? "",
-        role: user.role ?? "",
-        email: user.email ?? "",
-        company: user.company ?? "",
-        workspace: user.workspace ?? "",
-        github: user.github ?? ""
-      });
-    }
-  }, [user]);
+    fetchConfig();
+  }, []);
 
-  const handleChange = (field, value) => {
-    setDraftUser(prev => ({ ...prev, [field]: value }));
-  };
-
-  const handleSave = () => {
-    setUser({ ...user, ...draftUser });
-  };
-
-  const handlePhotoUpload = () => {
-    window.alert('Backend required: Photo uploading functionality is mocked.');
-  };
-
-  const handleManageBilling = () => {
-    window.alert('Redirecting to Stripe Billing Portal...');
-  };
-
-  const toggleModel = (modelName) => {
-    if (!user) return;
-    const currentModels = user.models || [];
-    const isConnected = currentModels.includes(modelName);
-    const newModels = isConnected 
-      ? currentModels.filter(m => m !== modelName)
-      : [...currentModels, modelName];
-    setUser({ ...user, models: newModels });
-  };
-
-  const revokeKey = (id) => {
-    if (!user) return;
-    setUser({ ...user, apiKeys: user.apiKeys.filter(k => k.id !== id) });
-  };
-
-  const addKey = () => {
-    if (!user) return;
-    const name = window.prompt("Enter API Key Name (e.g., HuggingFace API):");
-    if (name) {
-      const newKey = { id: Date.now(), name, value: 'sk-mock-1234567890abcdef', status: 'Active' };
-      setUser({ ...user, apiKeys: [...(user.apiKeys || []), newKey] });
+  const fetchConfig = async () => {
+    try {
+      const res = await axios.get('http://localhost:3000/api/settings/providers');
+      setConfig(prev => ({
+        ...prev,
+        activeProvider: res.data.activeProvider || 'gemini',
+        selectedModel: res.data.selectedModel || '',
+        fallbackOrder: res.data.fallbackOrder || prev.fallbackOrder,
+        systemConfig: { ...prev.systemConfig, ...(res.data.systemConfig || {}) }
+      }));
+      setProviderStatuses(res.data.providerStatuses || {});
+    } catch (e) {
+      console.error("Failed to load config", e);
+    } finally {
+      setLoading(false);
     }
   };
 
-  const userInitials = (draftUser.name || "G").slice(0, 2).toUpperCase();
+  const saveConfig = async (updates) => {
+    try {
+      await axios.post('http://localhost:3000/api/settings/provider', updates);
+      fetchConfig();
+    } catch (e) {
+      alert("Failed to save config: " + e.message);
+    }
+  };
+
+  const saveApiKey = async (provider) => {
+    try {
+      const key = apiKeys[provider];
+      if (!key) return alert("Please enter a key/URL");
+      const res = await axios.post('http://localhost:3000/api/settings/apikey', { provider, apiKey: key });
+      alert(`Saved! Status: ${res.data.status}. Models found: ${res.data.modelCount}`);
+      setApiKeys(prev => ({ ...prev, [provider]: '' })); // Clear input for security
+      fetchConfig();
+    } catch (e) {
+      alert("Validation failed: " + (e.response?.data?.error || e.message));
+    }
+  };
+
+  const refreshModels = async (provider) => {
+    try {
+      await axios.get(`http://localhost:3000/api/settings/models/${provider}`);
+      alert("Models refreshed!");
+      fetchConfig();
+    } catch (e) {
+      alert("Failed to refresh models: " + e.message);
+    }
+  };
+
+  if (loading) return <div style={{ padding: 40, color: '#fff' }}>Loading configuration...</div>;
+
+  const currentProviderStatus = providerStatuses[config.activeProvider];
+  const availableModels = currentProviderStatus?.availableModels || [];
 
   return (
-    <div style={{ padding: '28px 32px', fontFamily: 'Inter, sans-serif', animation: 'fadeIn 0.4s ease', maxWidth: '760px', margin: '0 auto' }}>
-
-      <div style={{ marginBottom: '28px' }}>
-        <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text)', letterSpacing: '-0.5px' }}>Settings</h2>
-        <p style={{ fontSize: '13px', color: 'var(--text-2)', marginTop: '4px' }}>Manage workspace preferences</p>
+    <div style={{ padding: '32px 40px', maxWidth: '900px', margin: '0 auto', paddingBottom: '100px' }}>
+      
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '32px' }}>
+        <div>
+          <h1 style={{ fontSize: '28px', fontWeight: 800, margin: 0, color: 'var(--text)' }}>System Settings</h1>
+          <p style={{ color: 'var(--text-2)', marginTop: '6px', fontSize: '14px' }}>Configure AI Providers, API Keys, and execution constraints.</p>
+        </div>
       </div>
 
-      {/* Profile */}
-      <Section title="Profile & Workspace" sub="Your personal and company details" delay={0}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '20px', marginBottom: '24px' }}>
-          <div style={{
-            width: '64px', height: '64px', borderRadius: '16px',
-            background: 'var(--grad)', display: 'flex', alignItems: 'center', justifyContent: 'center',
-            fontSize: '22px', fontWeight: 800, color: '#fff',
-          }}>{userInitials}</div>
-          <div>
-            <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--text)' }}>{draftUser.name || "Unnamed User"}</div>
-            <div style={{ fontSize: '13px', color: 'var(--text-2)', marginTop: '2px' }}>{draftUser.role || "No Role"}</div>
-          </div>
-          <button onClick={handlePhotoUpload} className="btn btn-ghost" style={{ marginLeft: 'auto', borderRadius: '10px' }}>Change Photo</button>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '0 20px' }}>
-          <Field 
-            label="Full Name"     
-            value={draftUser.name} 
-            onChange={(e) => handleChange('name', e.target.value)} 
-          />
-          <Field 
-            label="Role"          
-            value={draftUser.role} 
-            onChange={(e) => handleChange('role', e.target.value)} 
-          />
-          <Field 
-            label="Email"         
-            value={draftUser.email} 
-            type="email" 
-            onChange={(e) => handleChange('email', e.target.value)} 
-          />
-          <Field 
-            label="Company Name"  
-            value={draftUser.company} 
-            onChange={(e) => handleChange('company', e.target.value)} 
-          />
-          <Field 
-            label="Workspace"     
-            value={draftUser.workspace} 
-            onChange={(e) => handleChange('workspace', e.target.value)} 
-          />
-          <Field 
-            label="GitHub Profile" 
-            value={draftUser.github} 
-            onChange={(e) => handleChange('github', e.target.value)} 
-          />
-        </div>
-        <button className="btn btn-primary" onClick={handleSave} style={{ borderRadius: '10px', marginTop: '8px' }}>Save Changes</button>
-      </Section>
-
-      {/* Connected Models */}
-      <Section title="Connected AI Models" sub="Configure your intelligence providers" delay={0.08}>
-        <ModelRow name="GPT-4o"     provider="OpenAI"              active={user?.models?.includes('GPT-4o')} color="var(--green)" onToggle={toggleModel} />
-        <ModelRow name="Claude 3.5" provider="Anthropic"           active={user?.models?.includes('Claude 3.5')} color="#f59e0b" onToggle={toggleModel} />
-        <ModelRow name="Gemini 1.5" provider="Google AI"           active={user?.models?.includes('Gemini 1.5')} color="var(--blue)" onToggle={toggleModel} />
-      </Section>
-
-      {/* API Keys */}
-      <Section title="API Keys" sub="Manage your API keys securely" delay={0.16}>
-        {user?.apiKeys?.map(k => (
-          <ApiKeyRow key={k.id} id={k.id} name={k.name} value={k.value} status={k.status} onRevoke={revokeKey} />
-        ))}
-        {(!user?.apiKeys || user.apiKeys.length === 0) && (
-          <div style={{ fontSize: '13px', color: 'var(--text-3)', padding: '16px', textAlign: 'center', background: 'var(--bg-1)', borderRadius: '12px', border: '1px dashed var(--border-2)', marginBottom: '10px' }}>No API keys configured.</div>
-        )}
-        <button onClick={addKey} className="btn btn-ghost" style={{ marginTop: '4px', borderRadius: '10px' }}>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
-          Add New Key
-        </button>
-      </Section>
-
-      {/* Usage Summary */}
-      <Section title="Usage & Billing" sub="Current billing period" delay={0.24}>
-        <UsageBar delay={0.28} label="Tokens Used"    value={70} display="2.1M / 3M"    color="var(--blue)" />
-        <UsageBar delay={0.32} label="API Requests"   value={77} display="38.4k / 50k"  color="var(--purple)" />
-        <UsageBar delay={0.36} label="Estimated Cost" value={62} display="$124 / $200"  color="var(--green)" />
-
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: '16px', marginTop: '24px', marginBottom: '24px' }}>
-          <div style={{ background: 'var(--bg-2)', borderRadius: '12px', padding: '16px', border: '1px solid var(--border)' }}>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--blue)', letterSpacing: '-0.5px' }}>3 / 4</div>
-            <div style={{ fontSize: '11px', color: 'var(--text-2)', marginTop: '4px', fontWeight: 600 }}>Models Connected</div>
-          </div>
-          <div style={{ background: 'var(--bg-2)', borderRadius: '12px', padding: '16px', border: '1px solid var(--border)' }}>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--green)', letterSpacing: '-0.5px' }}>$76.00</div>
-            <div style={{ fontSize: '11px', color: 'var(--text-2)', marginTop: '4px', fontWeight: 600 }}>Credits Remaining</div>
-          </div>
-          <div style={{ background: 'var(--bg-2)', borderRadius: '12px', padding: '16px', border: '1px solid var(--border)' }}>
-            <div style={{ fontSize: '20px', fontWeight: 800, color: 'var(--text-1)', letterSpacing: '-0.5px' }}>15 days</div>
-            <div style={{ fontSize: '11px', color: 'var(--text-2)', marginTop: '4px', fontWeight: 600 }}>Resets In</div>
-          </div>
+      {/* SECTION 1: AI Providers */}
+      <Section title="1. AI Provider Selection" sub="Choose your primary active model provider." delay={0.1}>
+        <div style={{ marginBottom: '20px' }}>
+          <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-1)', display: 'block', marginBottom: '8px' }}>ACTIVE PROVIDER</label>
+          <select 
+            className="input-dark"
+            value={config.activeProvider}
+            onChange={(e) => saveConfig({ activeProvider: e.target.value })}
+            style={{ borderRadius: '10px' }}
+          >
+            {PROVIDERS.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
         </div>
 
-        <button onClick={handleManageBilling} className="btn btn-outline" style={{ borderRadius: '10px' }}>Manage Billing</button>
+        <div>
+          <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-1)', display: 'block', marginBottom: '8px' }}>MODEL SELECTION</label>
+          <select 
+            className="input-dark"
+            value={config.selectedModel}
+            onChange={(e) => saveConfig({ selectedModel: e.target.value })}
+            style={{ borderRadius: '10px' }}
+          >
+            <option value="">-- Select a model --</option>
+            {availableModels.map(m => <option key={m} value={m}>{m}</option>)}
+          </select>
+          {availableModels.length === 0 && <div style={{ fontSize: 12, color: 'var(--red)', marginTop: 8 }}>No models available. Validate an API key first.</div>}
+        </div>
       </Section>
 
-      {/* Sign Out */}
-      <button
-        className="btn btn-danger"
-        style={{ width: '100%', justifyContent: 'center', padding: '14px', borderRadius: '14px', fontSize: '14px' }}
-        onClick={() => navigate('/sign-in')}
-      >
-        Sign Out
-      </button>
+      {/* SECTION 2: API Keys */}
+      <Section title="2. API Keys" sub="Keys are encrypted at rest and never exposed to the frontend." delay={0.2}>
+        {PROVIDERS.map(p => {
+          const status = providerStatuses[p.id]?.status || "Unconfigured";
+          return (
+            <div key={p.id} style={{
+              padding: '16px', background: 'var(--bg-1)', border: '1px solid var(--border)', 
+              borderRadius: '12px', marginBottom: '12px', display: 'flex', gap: '16px', alignItems: 'center'
+            }}>
+              <div style={{ flex: 1 }}>
+                <div style={{ fontSize: '14px', fontWeight: 600, color: 'var(--text)' }}>{p.name}</div>
+                <div style={{ fontSize: '12px', color: 'var(--text-2)', marginTop: '4px' }}>
+                  Status: <span style={{ color: status === 'Connected' ? 'var(--green)' : 'var(--red)' }}>{status}</span>
+                </div>
+              </div>
+              
+              <input
+                type={p.id === 'ollama' ? 'text' : 'password'}
+                placeholder={p.id === 'ollama' ? 'http://localhost:11434' : 'Enter new API Key...'}
+                value={apiKeys[p.id] || ''}
+                onChange={e => setApiKeys({ ...apiKeys, [p.id]: e.target.value })}
+                className="input-dark"
+                style={{ width: '250px', borderRadius: '8px', fontSize: '13px' }}
+              />
+              
+              <button className="btn btn-primary" style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '12px' }} 
+                onClick={() => saveApiKey(p.id)}>
+                Validate & Save
+              </button>
+              <button className="btn btn-outline" style={{ padding: '8px 16px', borderRadius: '8px', fontSize: '12px' }} 
+                onClick={() => refreshModels(p.id)}>
+                Refresh Models
+              </button>
+            </div>
+          );
+        })}
+      </Section>
 
+      {/* SECTION 3: System Configuration */}
+      <Section title="3. System Configuration" sub="Configure execution limits and fallback behaviors." delay={0.3}>
+        
+        <div style={{ marginBottom: '16px' }}>
+          <label style={{ fontSize: '11px', fontWeight: 600, color: 'var(--text-1)', display: 'block', marginBottom: '8px' }}>FALLBACK PRIORITY (Comma separated)</label>
+          <input 
+            className="input-dark" 
+            value={config.fallbackOrder.join(', ')} 
+            onChange={e => {
+              const order = e.target.value.split(',').map(s => s.trim()).filter(Boolean);
+              setConfig({ ...config, fallbackOrder: order });
+            }}
+            onBlur={() => saveConfig({ fallbackOrder: config.fallbackOrder })}
+            style={{ borderRadius: '10px' }} 
+          />
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '20px' }}>
+          <Field label="Max Workflow Depth" type="number" value={config.systemConfig.maxWorkflowDepth} 
+            onChange={e => {
+              const val = parseInt(e.target.value);
+              setConfig(prev => ({ ...prev, systemConfig: { ...prev.systemConfig, maxWorkflowDepth: val } }));
+              saveConfig({ systemConfig: { maxWorkflowDepth: val } });
+            }} 
+          />
+          <Field label="Max Worker Agents" type="number" value={config.systemConfig.maxWorkerAgents} 
+            onChange={e => {
+              const val = parseInt(e.target.value);
+              setConfig(prev => ({ ...prev, systemConfig: { ...prev.systemConfig, maxWorkerAgents: val } }));
+              saveConfig({ systemConfig: { maxWorkerAgents: val } });
+            }} 
+          />
+          <Field label="Retry Count" type="number" value={config.systemConfig.retryCount} 
+            onChange={e => {
+              const val = parseInt(e.target.value);
+              setConfig(prev => ({ ...prev, systemConfig: { ...prev.systemConfig, retryCount: val } }));
+              saveConfig({ systemConfig: { retryCount: val } });
+            }} 
+          />
+          <Field label="Execution Timeout (s)" type="number" value={config.systemConfig.executionTimeout} 
+            onChange={e => {
+              const val = parseInt(e.target.value);
+              setConfig(prev => ({ ...prev, systemConfig: { ...prev.systemConfig, executionTimeout: val } }));
+              saveConfig({ systemConfig: { executionTimeout: val } });
+            }} 
+          />
+        </div>
+      </Section>
     </div>
   );
-};
-
-export default Settings;
+}

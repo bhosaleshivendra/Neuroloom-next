@@ -15,7 +15,7 @@ import './App.css';
 import CursorGrid from '../Components/CursorGrid';
 import { motion, AnimatePresence } from 'framer-motion';
 import neuroloomLogo from './assets/neuroloom-logo.png';
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 
 /* ─── Subtle animated grid background (dashboard only) ─── */
 const Background = () => (
@@ -55,8 +55,33 @@ function ProtectedRoute({ user, children }) {
 }
 
 function App() {
-  const [agents, setAgents] = useState(initialAgents);
+  const [agents, setAgents] = useState([]);
   const [isAuthenticating, setIsAuthenticating] = useState(false);
+  
+  useEffect(() => {
+    fetch('http://localhost:3000/api/agents/templates')
+      .then(res => res.json())
+      .then(data => {
+        // Map backend schema to frontend expectations if necessary
+        const mapped = data.map(t => ({
+          id: t._id,
+          name: t.name,
+          role: t.role,
+          status: 'online',
+          model: t.model,
+          avatar: t.name.substring(0, 2).toUpperCase(),
+          color: '#6366f1',
+          tasksCompleted: 0,
+          eta: 'Idle',
+          project: '',
+          subAgents: [],
+          plugins: t.assignedTools || []
+        }));
+        setAgents(mapped);
+      })
+      .catch(console.error);
+  }, []);
+
   const [user, setUserState] = useState(() => {
     try {
       const saved = localStorage.getItem('neuroloom_user');
@@ -81,7 +106,7 @@ function App() {
         {/* ── Public routes (no sidebar/header) ── */}
         <Route
           path="/landing"
-          element={user ? <Navigate to="/" replace /> : <Landing />}
+          element={user ? <Navigate to="/" replace /> : <Landing setUser={setUser} />}
         />
         <Route
           path="/login"

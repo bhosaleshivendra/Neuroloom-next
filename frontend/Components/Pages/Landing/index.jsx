@@ -166,7 +166,7 @@ function ParticleBg() {
 }
 
 /* ─────────────────── Main Landing Component ─────────────────── */
-export default function Landing() {
+export default function Landing({ setUser }) {
   const navigate = useNavigate();
   const demoRef = useRef(null);
   const featRef = useRef(null);
@@ -199,12 +199,13 @@ export default function Landing() {
             whileHover={{ scale: 1.05, boxShadow: '0 8px 25px rgba(99,102,241,0.5)' }}
             whileTap={{ scale: 0.95 }}
             onClick={() => {
-              localStorage.setItem('neuroloom_user', JSON.stringify({
+              const guestUser = {
                 name: 'Guest User',
                 role: 'Workspace Admin',
                 email: 'guest@neuroloom.ai'
-              }));
-              window.location.href = '/';
+              };
+              if (setUser) setUser(guestUser);
+              navigate('/');
             }}
             style={{
               background: 'linear-gradient(135deg,#6366f1,#a855f7)',

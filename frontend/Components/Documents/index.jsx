@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 
 const fileTypes = {
@@ -7,15 +7,8 @@ const fileTypes = {
   docx:   { label: 'Word', color: 'var(--blue)',  bg: 'rgba(79,70,229,0.08)',    border: 'rgba(79,70,229,0.15)',   icon: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="9" y1="13" x2="15" y2="13"/><line x1="9" y1="17" x2="13" y2="17"/></svg> },
   xlsx:   { label: 'Excel',color: 'var(--green)', bg: 'rgba(16,185,129,0.08)',   border: 'rgba(16,185,129,0.15)',  icon: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><rect x="3" y="3" width="18" height="18" rx="2"/><line x1="3" y1="9" x2="21" y2="9"/><line x1="9" y1="3" x2="9" y2="21"/></svg> },
   report: { label: 'RPT',  color: 'var(--purple)',bg: 'rgba(147,51,234,0.08)',   border: 'rgba(147,51,234,0.15)',  icon: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg> },
+  txt:    { label: 'TXT',  color: '#6b7280',      bg: 'rgba(107,114,128,0.08)',  border: 'rgba(107,114,128,0.15)', icon: <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/></svg> },
 };
-
-const documents = [
-  { id: 1, name: 'Q3 Market Analysis Report',       type: 'pdf',   agent: 'Aria',  agentColor: '#4f46e5', size: '2.4 MB', date: 'Jul 15, 2026', content: 'This is the AI-generated market analysis for Q3. Strong growth observed in tech sectors.' },
-  { id: 2, name: 'Marketing Campaign Deck',          type: 'pptx',  agent: 'Nova',  agentColor: '#f59e0b', size: '8.1 MB', date: 'Jul 14, 2026', content: 'Slide 1: Overview\nSlide 2: Target Demographics\nSlide 3: Budget Allocation' },
-  { id: 3, name: 'Employee Onboarding Guide',        type: 'docx',  agent: 'Alexa', agentColor: '#9333ea', size: '1.2 MB', date: 'Jul 13, 2026', content: 'Welcome to NeuroLoom! Please review the HR policies and configure your AI agent stack.' },
-  { id: 4, name: 'Monthly Finance Summary',          type: 'xlsx',  agent: 'Leon',  agentColor: '#10b981', size: '3.7 MB', date: 'Jul 12, 2026', content: 'Revenue: $1.2M\nExpenses: $800k\nNet Profit: $400k' },
-  { id: 5, name: 'Competitor Landscape Report',      type: 'report',agent: 'Aria',  agentColor: '#4f46e5', size: '4.2 MB', date: 'Jul 11, 2026', content: 'Analysis of top 5 competitors in the AI orchestration space shows significant market gaps.' },
-];
 
 const ActionBtn = ({ icon, label, onClick }) => (
   <button
@@ -30,9 +23,57 @@ const ActionBtn = ({ icon, label, onClick }) => (
 );
 
 const Documents = () => {
+  const [documents, setDocuments] = useState([]);
   const [search, setSearch]   = useState('');
   const [filter, setFilter]   = useState('all');
   const [previewDoc, setPreviewDoc] = useState(null);
+  const [isUploading, setIsUploading] = useState(false);
+
+  useEffect(() => {
+    fetchDocuments();
+  }, []);
+
+  const fetchDocuments = async () => {
+    try {
+      const res = await fetch('http://localhost:3000/api/documents');
+      const data = await res.json();
+      const mapped = data.map(d => ({
+        id: d._id,
+        name: d.originalName,
+        type: d.originalName.split('.').pop() || 'txt',
+        agent: 'System', // from metadata if available
+        agentColor: '#6366f1',
+        size: (d.size / 1024 / 1024).toFixed(2) + ' MB',
+        date: new Date(d.createdAt).toLocaleDateString(),
+        content: d.content || 'Preview not available for raw file.'
+      }));
+      setDocuments(mapped);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  const handleSimulatedUpload = async () => {
+    setIsUploading(true);
+    try {
+      await fetch('http://localhost:3000/api/documents', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          originalName: 'New_Dataset_' + Math.floor(Math.random() * 1000) + '.csv',
+          mimetype: 'text/csv',
+          size: Math.floor(Math.random() * 5000000) + 100000,
+          content: 'id,name,value\n1,test,100\n2,demo,200',
+          agent: 'User Upload',
+          agentColor: '#10b981'
+        })
+      });
+      await fetchDocuments();
+    } catch (e) {
+      console.error(e);
+    }
+    setIsUploading(false);
+  };
 
   const filtered = documents.filter(d => {
     const matchSearch = d.name.toLowerCase().includes(search.toLowerCase()) || d.agent.toLowerCase().includes(search.toLowerCase());
@@ -45,7 +86,7 @@ const Documents = () => {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `${doc.name.replace(/\s+/g, '_')}.${doc.type}`;
+    a.download = `${doc.name.replace(/\s+/g, '_')}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -61,6 +102,9 @@ const Documents = () => {
           <h2 style={{ fontSize: '24px', fontWeight: 800, color: 'var(--text)', letterSpacing: '-0.5px' }}>Generated Assets</h2>
           <p style={{ fontSize: '13px', color: 'var(--text-2)', marginTop: '4px' }}>Review and download AI-generated files</p>
         </div>
+        <button className="btn btn-primary" style={{ padding: '8px 16px', borderRadius: '10px', fontSize: '13px' }} onClick={handleSimulatedUpload} disabled={isUploading}>
+          {isUploading ? 'Uploading...' : 'Upload Document'}
+        </button>
       </div>
 
       <div style={{ display: 'flex', gap: '8px', marginBottom: '20px', justifyContent: 'space-between' }}>

@@ -68,24 +68,35 @@ const PluginCard = ({ plugin, enabled, onToggle }) => (
 );
 
 const Plugins = () => {
-  const [enabled, setEnabled] = useState(() => {
-    try {
-      const saved = localStorage.getItem('neuroloom_plugins');
-      if (saved) return new Set(JSON.parse(saved));
-    } catch (e) {}
-    return new Set(['analytics', 'github', 'drive', 'docs', 'sheets', 'pdf', 'slides']);
-  });
+  const [enabled, setEnabled] = useState(new Set());
   const [search, setSearch] = useState('');
 
   useEffect(() => {
-    localStorage.setItem('neuroloom_plugins', JSON.stringify(Array.from(enabled)));
-  }, [enabled]);
+    fetch('http://localhost:3000/api/settings/providers')
+      .then(res => res.json())
+      .then(data => {
+        if (data.enabledPlugins) {
+          setEnabled(new Set(data.enabledPlugins));
+        }
+      })
+      .catch(console.error);
+  }, []);
 
-  const toggle = (id) => setEnabled(prev => {
-    const next = new Set(prev);
-    next.has(id) ? next.delete(id) : next.add(id);
-    return next;
-  });
+  const toggle = (id) => {
+    setEnabled(prev => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      
+      // Sync to backend
+      fetch('http://localhost:3000/api/settings/provider', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabledPlugins: Array.from(next) })
+      }).catch(console.error);
+
+      return next;
+    });
+  };
 
   const filterList = (list) => list.filter(p => 
     p.name.toLowerCase().includes(search.toLowerCase()) || 
