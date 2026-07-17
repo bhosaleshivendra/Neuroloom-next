@@ -1,0 +1,56 @@
+/* App-level overrides */
+
+/* ─── ReactFlow light-theme overrides ─── */
+.react-flow__controls {
+  background: #ffffff !important;
+  border: 1px solid rgba(0,0,0,0.08) !important;
+  border-radius: 10px !important;
+  overflow: hidden !important;
+  box-shadow: 0 4px 16px rgba(0,0,0,0.08) !important;
+}
+.react-flow__controls-button {
+  background: transparent !important;
+  border-bottom: 1px solid rgba(0,0,0,0.06) !important;
+  color: #64748b !important;
+  fill: #64748b !important;
+  width: 28px !important;
+  height: 28px !important;
+}
+.react-flow__controls-button:hover {
+  background: rgba(99,102,241,0.06) !important;
+  color: #6366f1 !important;
+  fill: #6366f1 !important;
+}
+.react-flow__controls-button svg {
+  fill: inherit !important;
+  width: 12px !important;
+  height: 12px !important;
+}
+.react-flow__controls-button:last-child {
+  border-bottom: none !important;
+}
+
+/* Attribution */
+.react-flow__attribution {
+  background: rgba(248,250,252,0.9) !important;
+  color: #94a3b8 !important;
+}
+.react-flow__attribution a { color: #6366f1 !important; }
+
+/* Edges */
+.react-flow__edge-path { transition: stroke 0.2s; }
+.react-flow__edge.selected .react-flow__edge-path { stroke: #6366f1 !important; }
+
+/* Selection */
+.react-flow__selection {
+  background: rgba(99,102,241,0.04) !important;
+  border: 1px solid rgba(99,102,241,0.3) !important;
+}
+
+/* Handle hover */
+.react-flow__handle:hover {
+  border-color: #6366f1 !important;
+  background: #6366f1 !important;
+  width: 11px !important;
+  height: 11px !important;
+}
